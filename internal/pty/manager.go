@@ -24,6 +24,7 @@ type CreateOptions struct {
 	Title       string `json:"title"`
 	WorkDir     string `json:"workDir"`
 	Mode        string `json:"mode"` // "san" | "continue" | "resume" | "shell"
+	ResumeID    string `json:"resumeId,omitempty"`
 	Persona     string `json:"persona"`
 	Cols        int    `json:"cols"`
 	Rows        int    `json:"rows"`
@@ -36,6 +37,7 @@ type SessionInfo struct {
 	Title     string `json:"title"`
 	WorkDir   string `json:"workDir"`
 	Mode      string `json:"mode"`
+	ResumeID  string `json:"resumeId,omitempty"`
 	Persona   string `json:"persona"`
 	Status    string `json:"status"` // "running" | "exited"
 	ExitCode  int    `json:"exitCode"`
@@ -205,6 +207,7 @@ func (m *Manager) Create(opts CreateOptions) (SessionInfo, error) {
 			Title:     title,
 			WorkDir:   workDir,
 			Mode:      opts.Mode,
+			ResumeID:  opts.ResumeID,
 			Persona:   opts.Persona,
 			Status:    "running",
 			CreatedAt: time.Now().Unix(),
@@ -245,6 +248,9 @@ func (m *Manager) buildCommand(opts CreateOptions) (string, []string, error) {
 		args = append(args, "--continue")
 	case "resume":
 		args = append(args, "--resume")
+		if opts.ResumeID != "" {
+			args = append(args, opts.ResumeID)
+		}
 	}
 	if opts.Persona != "" {
 		args = append(args, "--persona", opts.Persona)
@@ -541,9 +547,14 @@ func (m *Manager) Restart(id string, customPath string, defaultYolo bool) (Sessi
 
 	s.terminate()
 
+	restartMode := s.info.Mode
+	if restartMode == "san" {
+		restartMode = "continue"
+	}
 	binPath, args, err := m.buildCommand(CreateOptions{
 		WorkDir:     s.info.WorkDir,
-		Mode:        s.info.Mode,
+		Mode:        restartMode,
+		ResumeID:    s.info.ResumeID,
 		Persona:     s.info.Persona,
 		Cols:        s.info.Cols,
 		Rows:        s.info.Rows,

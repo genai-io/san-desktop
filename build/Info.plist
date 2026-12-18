@@ -9,9 +9,9 @@
   <key>CFBundleIdentifier</key>
   <string>io.genai.san.desktop</string>
   <key>CFBundleName</key>
-  <string>San</string>
+  <string>SAN</string>
   <key>CFBundleDisplayName</key>
-  <string>San</string>
+  <string>SAN</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

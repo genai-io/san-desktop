@@ -19,9 +19,10 @@ type Workspace struct {
 }
 
 type SavedSession struct {
-	Title   string `json:"title"`
-	WorkDir string `json:"workDir"`
-	Mode    string `json:"mode"`
+	Title    string `json:"title"`
+	WorkDir  string `json:"workDir"`
+	Mode     string `json:"mode"`
+	ResumeID string `json:"resumeId,omitempty"`
 }
 
 type Settings struct {

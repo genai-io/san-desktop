@@ -1,11 +1,11 @@
-# San Desktop
+# SAN Desktop
 
-A quiet, native home for [San](https://github.com/genai-io/san).  
+A quiet, native home for [SAN](https://github.com/genai-io/san).  
 Open a window, start a thought — no terminal setup, no visual noise.
 
 [![Download](https://img.shields.io/github/v/release/genai-io/san-desktop?style=flat-square&label=download)](https://github.com/genai-io/san-desktop/releases/latest)
 
-![San Desktop](docs/screenshot.png)
+![SAN Desktop](docs/screenshot.png)
 
 ## Download
 
@@ -36,8 +36,8 @@ Each release bundles the matching `san` runtime — download, open, and go:
 ## Craft
 
 - **Native speed, crisp lines** — Ghostty terminal engine with pixel-sharp box drawing, bundled monospace fonts, and inline image previews.
-- **Calm multitasking** — Organize sessions by project, rename inline, and pick up right where you left off.
-- **Light, dark, or follow your day** — Bright White by default, with Auto system theme and curated dark palettes synced straight to San.
+- **Calm multitasking** — Organize sessions by project, rename inline, and resume right where you left off.
+- **Light, dark, or follow your day** — Bright White by default, with Auto system theme and curated dark palettes synced straight to SAN.
 - **Always in sync** — Releases track [`genai-io/san`](https://github.com/genai-io/san) automatically, with one-click runtime updates inside the app.
 
 ## Shortcuts

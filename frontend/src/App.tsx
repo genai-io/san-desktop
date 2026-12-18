@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  type SanSessionSummary,
   type SanStatus,
   type SessionInfo,
   type SessionMode,
@@ -59,6 +60,53 @@ function folderName(dirPath: string): string {
   return parts[parts.length - 1] || dirPath;
 }
 
+const SESSION_CODENAMES = [
+  'amber',
+  'birch',
+  'cedar',
+  'cove',
+  'drift',
+  'fern',
+  'frost',
+  'harbor',
+  'linen',
+  'meadow',
+  'mist',
+  'moss',
+  'pine',
+  'quartz',
+  'reed',
+  'river',
+  'sage',
+  'slate',
+  'spark',
+  'tide',
+] as const;
+
+const SESSION_CODENAME_SET = new Set<string>(SESSION_CODENAMES);
+
+function pickSessionCodename(existingTitles: Iterable<string>): string {
+  const used = new Set<string>();
+  for (const t of existingTitles) used.add(t.trim().toLowerCase());
+  const available = SESSION_CODENAMES.filter((w) => !used.has(w));
+  const pool = available.length > 0 ? available : SESSION_CODENAMES;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function isGenericSessionTitle(title: string | undefined): boolean {
+  const t = (title ?? '').trim();
+  if (!t) return true;
+  if (SESSION_CODENAME_SET.has(t.toLowerCase())) return true;
+  return /^(Session \d+|Chat \d+|Main|Continue|Resume|SAN)$/i.test(t);
+}
+
+function formatSummaryTitle(summary: SanSessionSummary | undefined): string {
+  if (!summary) return '';
+  const raw = (summary.title || summary.lastPrompt || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  return raw.length > 34 ? `${raw.slice(0, 33).trimEnd()}…` : raw;
+}
+
 export function App() {
   const [ready, setReady] = useState(false);
   const [platform, setPlatform] = useState('darwin');
@@ -89,6 +137,8 @@ export function App() {
   const quietTimersRef = useRef<Record<string, number>>({});
   const sessionReadyAtRef = useRef<Record<string, number>>({});
   const snapshotTimerRef = useRef<number | null>(null);
+  const manualRenamedRef = useRef<Set<string>>(new Set());
+  const preExistingSanIdsRef = useRef<Map<string, Set<string>>>(new Map());
 
   const theme = useMemo(() => resolveTheme(settings.theme, systemDark), [settings.theme, systemDark]);
   const activeSession = useMemo(
@@ -187,27 +237,47 @@ export function App() {
   }, []);
 
   const createSession = useCallback(
-    async (opts: { workDir?: string; mode?: SessionMode }) => {
+    async (opts: { workDir?: string; mode?: SessionMode; resumeId?: string; title?: string }) => {
       setErrorBanner(null);
       setOpenMenu(null);
       try {
         const workDir = opts.workDir ?? activeSession?.workDir ?? projects[0]?.path;
         const mode = opts.mode ?? 'san';
-        const existingInDir = sessions.filter((s) => s.workDir === workDir);
-        const label =
-          mode === 'shell'
-            ? 'Shell'
-            : mode === 'continue'
-              ? 'Continue'
-              : mode === 'resume'
-                ? 'Resume'
-                : `Session ${existingInDir.filter((s) => s.mode === 'san').length + 1}`;
+        const existingTitles = sessions.map((s) => s.title);
+        let label = opts.title?.trim() || '';
+        let resumeId = opts.resumeId;
+        let baselineIds: Set<string> | null = null;
+        if (workDir && mode !== 'shell') {
+          const recent = await api
+            .recentSanSessions(workDir)
+            .then((r) => r.sessions)
+            .catch(() => []);
+          if (mode === 'san') {
+            baselineIds = new Set(recent.map((r) => r.id));
+          } else if (mode === 'continue') {
+            if (!label) label = formatSummaryTitle(recent[0]) || pickSessionCodename(existingTitles);
+            if (!resumeId && recent[0]?.id) resumeId = recent[0].id;
+          }
+        }
+        if (!label) {
+          if (mode === 'shell') {
+            label = 'Shell';
+          } else if (mode === 'resume' && !resumeId) {
+            label = 'History';
+          } else {
+            label = pickSessionCodename(existingTitles);
+          }
+        }
 
         const created = await api.createSession({
           title: label,
           workDir,
           mode,
+          resumeId,
         });
+        if (baselineIds) {
+          preExistingSanIdsRef.current.set(created.id, baselineIds);
+        }
         sessionReadyAtRef.current[created.id] = performance.now() + 3000;
         setSessions((prev) => [...prev, created]);
         setActiveId(created.id);
@@ -282,6 +352,7 @@ export function App() {
     setEditingSession(null);
     setEditingTitle('');
     if (trimmed) {
+      manualRenamedRef.current.add(targetId);
       setSessions((prev) =>
         prev.map((s) => (s.id === targetId ? { ...s, title: trimmed } : s)),
       );
@@ -391,17 +462,88 @@ export function App() {
           setActiveId(existing.sessions[0].id);
         } else if (health.san.found) {
           const savedList = (cfg.lastSessions ?? []).slice(0, 8);
+          const recentCache = new Map<string, SanSessionSummary[]>();
+          const getRecent = async (dir: string) => {
+            if (!dir) return [];
+            const hit = recentCache.get(dir);
+            if (hit) return hit;
+            const list = await api
+              .recentSanSessions(dir)
+              .then((r) => r.sessions)
+              .catch(() => []);
+            recentCache.set(dir, list);
+            return list;
+          };
+
           if (savedList.length > 0) {
             const restored: SessionInfo[] = [];
+            const usedSanCountByDir = new Map<string, number>();
+            const claimedResumeIds = new Set<string>();
             for (const spec of savedList) {
-              const mode: SessionMode =
-                spec.mode === 'shell' ? 'shell' : spec.mode === 'continue' ? 'continue' : 'san';
+              const dir = spec.workDir || cfg.workspaces[0]?.path || '';
+              if (spec.mode === 'shell') {
+                try {
+                  const created = await api.createSession({
+                    title: spec.title || 'Shell',
+                    workDir: dir || undefined,
+                    mode: 'shell',
+                  });
+                  sessionReadyAtRef.current[created.id] = performance.now() + 3500;
+                  restored.push(created);
+                } catch {
+                  // Skip invalid saved session
+                }
+                continue;
+              }
+
+              const recent = await getRecent(dir);
+              const idxInDir = usedSanCountByDir.get(dir) ?? 0;
+              usedSanCountByDir.set(dir, idxInDir + 1);
+
+              let mode: SessionMode = 'san';
+              let resumeId = spec.resumeId || '';
+              let matchedSummary: SanSessionSummary | undefined;
+
+              if (resumeId) {
+                matchedSummary = recent.find((r) => r.id === resumeId);
+                if (matchedSummary) {
+                  mode = 'resume';
+                  claimedResumeIds.add(resumeId);
+                } else {
+                  resumeId = '';
+                }
+              }
+              if (!resumeId && idxInDir === 0) {
+                mode = 'continue';
+                matchedSummary = recent.find((r) => !claimedResumeIds.has(r.id));
+                if (matchedSummary) {
+                  resumeId = matchedSummary.id;
+                  claimedResumeIds.add(resumeId);
+                }
+              } else if (!resumeId) {
+                matchedSummary = recent.find((r) => !claimedResumeIds.has(r.id));
+                if (matchedSummary) {
+                  mode = 'resume';
+                  resumeId = matchedSummary.id;
+                  claimedResumeIds.add(resumeId);
+                }
+              }
+
+              const title = !isGenericSessionTitle(spec.title)
+                ? spec.title
+                : formatSummaryTitle(matchedSummary) ||
+                  pickSessionCodename(restored.map((r) => r.title));
+
               try {
                 const created = await api.createSession({
-                  title: spec.title || undefined,
-                  workDir: spec.workDir || cfg.workspaces[0]?.path,
+                  title,
+                  workDir: dir || undefined,
                   mode,
+                  resumeId: resumeId || undefined,
                 });
+                if (!isGenericSessionTitle(spec.title)) {
+                  manualRenamedRef.current.add(created.id);
+                }
                 sessionReadyAtRef.current[created.id] = performance.now() + 3500;
                 restored.push(created);
               } catch {
@@ -417,10 +559,13 @@ export function App() {
               setActiveId(restored[idx].id);
             }
           } else {
+            const firstDir = cfg.workspaces[0]?.path || '';
+            const recent = await getRecent(firstDir);
             const first = await api.createSession({
-              title: 'Session 1',
-              workDir: cfg.workspaces[0]?.path,
-              mode: 'san',
+              title: formatSummaryTitle(recent[0]) || pickSessionCodename([]),
+              workDir: firstDir || undefined,
+              mode: 'continue',
+              resumeId: recent[0]?.id,
             });
             sessionReadyAtRef.current[first.id] = performance.now() + 3000;
             setSessions([first]);
@@ -489,6 +634,56 @@ export function App() {
     }
   }, [activeId, clearSessionActivity]);
 
+  // Auto-sync real conversation title & resumeId once user sends first message in an auto-named session
+  useEffect(() => {
+    if (!ready || !activeSession || activeSession.mode === 'shell') return;
+    if (manualRenamedRef.current.has(activeSession.id)) return;
+    if (!isGenericSessionTitle(activeSession.title)) return;
+
+    const targetId = activeSession.id;
+    const workDir = activeSession.workDir;
+    const currentResumeId = activeSession.resumeId;
+    if (!workDir) return;
+
+    let cancelled = false;
+    const checkTitle = async () => {
+      try {
+        const { sessions: recent } = await api.recentSanSessions(workDir);
+        if (cancelled || recent.length === 0) return;
+
+        const baseline = preExistingSanIdsRef.current.get(targetId);
+        let match: SanSessionSummary | undefined;
+        if (currentResumeId) {
+          match = recent.find((r) => r.id === currentResumeId);
+        } else if (baseline) {
+          match = recent.find((r) => !baseline.has(r.id));
+        } else {
+          match = recent[0];
+        }
+
+        const nextTitle = formatSummaryTitle(match);
+        if (!match || !nextTitle) return;
+
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === targetId && !manualRenamedRef.current.has(targetId)
+              ? { ...s, title: nextTitle, resumeId: s.resumeId || match.id }
+              : s,
+          ),
+        );
+        void api.renameSession(targetId, nextTitle).catch(() => {});
+      } catch {
+        // Ignore transient poll errors
+      }
+    };
+
+    const timer = window.setInterval(() => void checkTitle(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [ready, activeSession?.id, activeSession?.mode, activeSession?.title, activeSession?.workDir, activeSession?.resumeId]);
+
   // Persist open sessions & active tab for seamless continuity on next launch
   useEffect(() => {
     if (!ready) return;
@@ -503,7 +698,12 @@ export function App() {
       );
       void api
         .saveSessionSnapshot(
-          sessions.map((s) => ({ title: s.title, workDir: s.workDir, mode: s.mode })),
+          sessions.map((s) => ({
+            title: s.title,
+            workDir: s.workDir,
+            mode: s.mode,
+            resumeId: s.resumeId,
+          })),
           activeIdx,
         )
         .catch(() => {});
@@ -626,7 +826,7 @@ export function App() {
                   <div
                     onClick={() => {
                       if (projSessions.length === 0) {
-                        void createSession({ workDir: project.path, mode: 'san' });
+                        void createSession({ workDir: project.path, mode: 'continue' });
                       } else {
                         setCollapsedDirs((prev) => ({
                           ...prev,
@@ -866,7 +1066,7 @@ export function App() {
                 style={{ backgroundColor: sanStatus?.found ? '#16a34a' : '#dc2626' }}
               />
               <span className="truncate font-mono">
-                {sanStatus?.found ? `san ${sanStatus.version || ''}` : 'Install san…'}
+                {sanStatus?.found ? `SAN ${sanStatus.version || ''}` : 'Install SAN…'}
               </span>
             </div>
             <span className="text-[10px] opacity-65 shrink-0">Ghostty VT</span>
@@ -951,7 +1151,7 @@ export function App() {
                 )}
               </div>
             ) : (
-              <span className="text-xs font-semibold tracking-tight">San</span>
+              <span className="text-xs font-semibold tracking-[0.06em]">SAN</span>
             )}
           </div>
 
@@ -976,7 +1176,7 @@ export function App() {
               title={`New Session in current folder (${isMac ? '⌘T' : 'Ctrl+T'})`}
             >
               <Plus className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
-              <span className="hidden sm:inline">New Session</span>
+              <span className="hidden sm:inline">New</span>
             </button>
 
             <button

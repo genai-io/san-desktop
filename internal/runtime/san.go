@@ -42,6 +42,14 @@ type Persona struct {
 	Source string `json:"source"`
 }
 
+type SanSessionSummary struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	LastPrompt string `json:"lastPrompt"`
+	Messages   int    `json:"messages"`
+	LastActive int64  `json:"lastActive"`
+}
+
 type Resolver struct {
 	managedBinDir string
 }

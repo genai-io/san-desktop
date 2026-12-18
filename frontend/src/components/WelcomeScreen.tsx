@@ -52,9 +52,9 @@ export function WelcomeScreen({
           >
             <SanLogo dark={theme.kind === 'dark'} className="w-8 h-8" />
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight">San</h1>
+          <h1 className="text-2xl font-semibold tracking-[0.08em]">SAN</h1>
           <p className="text-xs" style={{ color: theme.textMuted }}>
-            Choose a project folder to start a new session
+            Choose a project folder to begin
           </p>
         </div>
 
@@ -64,7 +64,7 @@ export function WelcomeScreen({
             style={{ backgroundColor: theme.sidebarBg, borderColor: theme.border }}
           >
             <div className="space-y-1">
-              <div className="text-sm font-medium">Install San Runtime</div>
+              <div className="text-sm font-medium">Install SAN Runtime</div>
               <p className="text-xs leading-relaxed" style={{ color: theme.textMuted }}>
                 No local <code className="font-mono">san</code> binary was found yet. Click below to
                 download the latest official release directly from GitHub.
@@ -82,7 +82,7 @@ export function WelcomeScreen({
               ) : (
                 <Download className="w-4 h-4" />
               )}
-              {installing ? 'Downloading San…' : 'Download & Install San'}
+              {installing ? 'Downloading SAN…' : 'Download & Install SAN'}
             </button>
             {installError && (
               <div className="text-xs text-red-500 font-mono break-words">{installError}</div>
@@ -112,7 +112,7 @@ export function WelcomeScreen({
                   <button
                     key={ws.path}
                     type="button"
-                    onClick={() => onStartSession({ workDir: ws.path, mode: 'san' })}
+                    onClick={() => onStartSession({ workDir: ws.path, mode: 'continue' })}
                     className="w-full px-4 py-3 flex items-center gap-3 text-left cursor-pointer transition-opacity hover:opacity-80"
                     style={{ borderColor: theme.border }}
                   >

@@ -109,6 +109,7 @@ func (s *Server) Start() (BootstrapInfo, error) {
 	mux.HandleFunc("/api/workspaces", s.withAuth(s.handleWorkspaces))
 	mux.HandleFunc("/api/personas", s.withAuth(s.handlePersonas))
 	mux.HandleFunc("/api/san/update", s.withAuth(s.handleSanUpdate))
+	mux.HandleFunc("/api/san/sessions", s.withAuth(s.handleSanSessions))
 	mux.HandleFunc("/api/dialog/directory", s.withAuth(s.handlePickDirectory))
 	mux.HandleFunc("/api/dialog/image", s.withAuth(s.handlePickImage))
 	mux.HandleFunc("/api/open-url", s.withAuth(s.handleOpenURL))
@@ -311,6 +312,17 @@ func (s *Server) handleSanUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result": res,
 		"san":    st,
+	})
+}
+
+func (s *Server) handleSanSessions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	cwd := strings.TrimSpace(r.URL.Query().Get("cwd"))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions": runtime.RecentSanSessions(cwd, 10),
 	})
 }
 

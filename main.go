@@ -80,7 +80,7 @@ func main() {
 			return "", nil
 		}
 		dlg := app.Dialog.OpenFile().
-			SetTitle("Attach Image to San").
+			SetTitle("Attach Image to SAN").
 			CanChooseFiles(true).
 			CanChooseDirectories(false).
 			AddFilter("Images", "*.png;*.jpg;*.jpeg;*.webp;*.gif")
@@ -113,8 +113,8 @@ func main() {
 	}
 
 	app = application.New(application.Options{
-		Name:        "San",
-		Description: "Ghostty-powered desktop studio for San",
+		Name:        "SAN",
+		Description: "A quiet, native home for SAN",
 		Icon:        appIconPNG,
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(distFS),
@@ -167,7 +167,7 @@ func main() {
 
 	mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
-		Title:            "San",
+		Title:            "SAN",
 		Width:            winWidth,
 		Height:           winHeight,
 		MinWidth:         760,

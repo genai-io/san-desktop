@@ -27,6 +27,15 @@ export interface SavedSession {
   title: string;
   workDir: string;
   mode: SessionMode;
+  resumeId?: string;
+}
+
+export interface SanSessionSummary {
+  id: string;
+  title: string;
+  lastPrompt: string;
+  messages: number;
+  lastActive: number;
 }
 
 export interface Settings {
@@ -54,6 +63,7 @@ export interface SessionInfo {
   title: string;
   workDir: string;
   mode: SessionMode;
+  resumeId?: string;
   persona: string;
   status: 'running' | 'exited';
   exitCode: number;
@@ -170,6 +180,10 @@ class ApiClient {
     return this.request('/api/san/update', { method: 'POST' });
   }
 
+  recentSanSessions(cwd: string): Promise<{ sessions: SanSessionSummary[] }> {
+    return this.request(`/api/san/sessions?cwd=${encodeURIComponent(cwd)}`);
+  }
+
   pickDirectory(defaultDir?: string): Promise<{ cancelled: boolean; path: string; settings?: Settings }> {
     return this.request('/api/dialog/directory', {
       method: 'POST',
@@ -210,6 +224,7 @@ class ApiClient {
     title?: string;
     workDir?: string;
     mode?: SessionMode;
+    resumeId?: string;
     persona?: string;
     cols?: number;
     rows?: number;

@@ -254,10 +254,10 @@ export function SettingsDrawer({
             </div>
           </section>
 
-          {/* San Runtime */}
+          {/* SAN Runtime */}
           <section className="space-y-3 pt-2 border-t" style={{ borderColor: theme.border }}>
             <div className="uppercase tracking-wider text-[10px] font-semibold" style={{ color: theme.textMuted }}>
-              San Runtime & Ghostty VT
+              SAN Runtime & Ghostty VT
             </div>
 
             <div
@@ -266,7 +266,7 @@ export function SettingsDrawer({
             >
               <div className="flex items-center justify-between">
                 <span className="font-medium">
-                  {sanStatus?.found ? `san ${sanStatus.version || ''}` : 'san not installed'}
+                  {sanStatus?.found ? `SAN ${sanStatus.version || ''}` : 'SAN not installed'}
                 </span>
                 <span
                   className="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide font-medium"
@@ -300,10 +300,10 @@ export function SettingsDrawer({
                   <Download className="w-3.5 h-3.5" />
                 )}
                 {updating
-                  ? 'Updating San…'
+                  ? 'Updating SAN…'
                   : sanStatus?.found
-                    ? 'Check & Update San'
-                    : 'Install San Automatically'}
+                    ? 'Check & Update SAN'
+                    : 'Install SAN Automatically'}
               </button>
 
               {updateMsg && (
@@ -320,7 +320,7 @@ export function SettingsDrawer({
               <div className="space-y-0.5">
                 <div className="text-[11px] font-medium">Default YOLO Mode</div>
                 <div className="text-[10px]" style={{ color: theme.textMuted }}>
-                  Start new San sessions in YOLO (bypass) mode
+                  Start new SAN sessions in YOLO (bypass) mode
                 </div>
               </div>
               <button
@@ -393,7 +393,7 @@ export function SettingsDrawer({
               style={{ borderColor: theme.border, color: theme.textMuted }}
             >
               <span className="font-mono">
-                San Desktop {appUpdate.currentVersion}
+                SAN Desktop {appUpdate.currentVersion}
               </span>
               {appUpdate.updateAvailable ? (
                 <button
