@@ -1,0 +1,67 @@
+name: Sync San Release
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  repository_dispatch:
+    types: [san-released]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      san_tag: ${{ steps.check.outputs.san_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Check latest genai-io/san release
+        id: check
+        shell: bash
+        run: |
+          DISPATCH_TAG="${{ github.event.client_payload.tag }}"
+          if [ -n "$DISPATCH_TAG" ]; then
+            LATEST_TAG="$DISPATCH_TAG"
+          else
+            LATEST_TAG=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/genai-io/san/releases/latest \
+              | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write(d.tag_name || '');")
+          fi
+
+          if [ -z "$LATEST_TAG" ]; then
+            echo "Could not resolve latest genai-io/san release tag."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${LATEST_TAG}" >/dev/null; then
+            echo "Tag ${LATEST_TAG} already released in san-desktop."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "New genai-io/san release detected: ${LATEST_TAG}. Creating matching tag."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$LATEST_TAG" -m "Bundle genai-io/san ${LATEST_TAG}"
+          git push origin "$LATEST_TAG"
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "san_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      san_version: ${{ needs.check.outputs.san_tag }}
+      release_tag: ${{ needs.check.outputs.san_tag }}
+    permissions:
+      contents: write

@@ -1,0 +1,220 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      san_version:
+        description: 'genai-io/san release tag to bundle (e.g. v1.26.0, or leave empty for latest)'
+        required: false
+        default: ''
+      release_tag:
+        description: 'Optional GitHub Release tag to publish (leave empty to only upload workflow artifacts)'
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      san_version:
+        type: string
+        required: false
+        default: ''
+      release_tag:
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      san_tag: ${{ steps.resolve.outputs.san_tag }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+    steps:
+      - name: Resolve target genai-io/san release tag
+        id: resolve
+        shell: bash
+        run: |
+          REQUESTED_SAN="${{ inputs.san_version }}"
+          RELEASE_TAG="${{ inputs.release_tag }}"
+          if [ -z "$RELEASE_TAG" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          fi
+
+          SAN_TAG=""
+          if [ -n "$REQUESTED_SAN" ] && [ "$REQUESTED_SAN" != "latest" ]; then
+            SAN_TAG="$REQUESTED_SAN"
+          elif [ -n "$RELEASE_TAG" ]; then
+            # If san-desktop tag matches a genai-io/san release tag (e.g. v1.26.0), pin to it.
+            if curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/genai-io/san/releases/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              SAN_TAG="$RELEASE_TAG"
+            fi
+          fi
+
+          if [ -z "$SAN_TAG" ]; then
+            SAN_TAG=$(curl -fsSL -H "Accept: application/vnd.github+json" https://api.github.com/repos/genai-io/san/releases/latest \
+              | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write(d.tag_name || '');")
+          fi
+
+          echo "Resolved san tag: ${SAN_TAG:-latest}"
+          echo "Resolved release tag: ${RELEASE_TAG:-none}"
+          echo "san_tag=${SAN_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve-version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: darwin
+            arch: arm64
+          - os: windows-latest
+            platform: windows
+            arch: amd64
+          - os: ubuntu-latest
+            platform: linux
+            arch: amd64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Linux WebKitGTK dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Build frontend (React + ghostty-web WASM)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Fetch genai-io/san binary for target platform
+        shell: bash
+        env:
+          SAN_TAG: ${{ needs.resolve-version.outputs.san_tag }}
+        run: |
+          mkdir -p internal/runtime/embedded
+          if [ -n "$SAN_TAG" ]; then
+            API_URL="https://api.github.com/repos/genai-io/san/releases/tags/${SAN_TAG}"
+          else
+            API_URL="https://api.github.com/repos/genai-io/san/releases/latest"
+          fi
+          RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" "$API_URL")
+          ASSET_URL=$(echo "$RELEASE_JSON" | node -e "
+            const fs = require('fs');
+            const data = JSON.parse(fs.readFileSync(0, 'utf8'));
+            const os = '${{ matrix.platform }}';
+            const arch = '${{ matrix.arch }}';
+            const match = (data.assets || []).find(a => {
+              const n = a.name.toLowerCase();
+              const archOk = n.includes(arch) || (arch === 'amd64' && n.includes('x86_64')) || (arch === 'arm64' && n.includes('aarch64'));
+              return n.includes(os) && archOk && (n.endsWith('.tar.gz') || n.endsWith('.zip') || n.endsWith('.exe'));
+            });
+            if (match) process.stdout.write(match.browser_download_url);
+          ")
+          if [ -n "$ASSET_URL" ]; then
+            echo "Downloading san (${SAN_TAG:-latest}) from $ASSET_URL"
+            curl -fsSL "$ASSET_URL" -o san-archive
+            if [[ "$ASSET_URL" == *.tar.gz ]]; then
+              tar -xzf san-archive
+              mv san internal/runtime/embedded/san.bin
+            elif [[ "$ASSET_URL" == *.zip ]]; then
+              unzip -o san-archive
+              mv san.exe internal/runtime/embedded/san.bin
+            else
+              mv san-archive internal/runtime/embedded/san.bin
+            fi
+            chmod +x internal/runtime/embedded/san.bin
+            echo "EMBED_TAG=-tags=production,embedsan" >> "$GITHUB_ENV"
+          else
+            echo "Warning: matching san release asset not found; building without embedded san"
+            echo "EMBED_TAG=-tags=production" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build macOS app bundle & DMG
+        if: matrix.platform == 'darwin'
+        run: |
+          mkdir -p dist/San.app/Contents/MacOS dist/San.app/Contents/Resources
+          go build $EMBED_TAG -ldflags="-s -w" -o dist/San.app/Contents/MacOS/san-app .
+          cp build/Info.plist dist/San.app/Contents/Info.plist
+          cp build/San.icns dist/San.app/Contents/Resources/San.icns
+          ditto -c -k --sequesterRsrc --keepParent dist/San.app dist/San-darwin-${{ matrix.arch }}.zip
+          mkdir -p dist/dmg-stage
+          cp -R dist/San.app dist/dmg-stage/
+          ln -s /Applications dist/dmg-stage/Applications
+          hdiutil create -volname "San" -srcfolder dist/dmg-stage -ov -format UDZO dist/San-darwin-${{ matrix.arch }}.dmg
+          rm -rf dist/dmg-stage
+
+      - name: Build Windows executable
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          go install github.com/tc-hib/go-winres@latest
+          "$(go env GOPATH)/bin/go-winres" simply --icon build/San.ico --manifest gui --arch ${{ matrix.arch }}
+          go build $EMBED_TAG -ldflags="-H=windowsgui -s -w" -o dist/San-windows-${{ matrix.arch }}.exe .
+          rm -f rsrc_windows_*.syso
+
+      - name: Build Linux binary
+        if: matrix.platform == 'linux'
+        run: |
+          mkdir -p dist
+          go build $EMBED_TAG -ldflags="-s -w" -o dist/san-app .
+          tar -czf dist/San-linux-${{ matrix.arch }}.tar.gz -C dist san-app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: san-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.exe
+            dist/*.tar.gz
+
+  publish:
+    needs: [resolve-version, build]
+    if: needs.resolve-version.outputs.release_tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve-version.outputs.release_tag }}
+          SAN_TAG: ${{ needs.resolve-version.outputs.san_tag }}
+        run: |
+          NOTES="San Desktop ${RELEASE_TAG} (bundles [genai-io/san ${SAN_TAG}](https://github.com/genai-io/san/releases/tag/${SAN_TAG}))."
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --title "San Desktop ${RELEASE_TAG}" \
+              --notes "$NOTES" \
+              --generate-notes
+          fi

@@ -1,0 +1,9 @@
+bin/
+dist/
+frontend/node_modules/
+frontend/dist/
+frontend/public/ghostty-vt.wasm
+internal/runtime/embedded/san.bin
+*.syso
+*.tsbuildinfo
+.DS_Store
