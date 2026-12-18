@@ -9,8 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +37,13 @@ type BootstrapInfo struct {
 	Arch     string `json:"arch"`
 }
 
+type AppUpdateInfo struct {
+	CurrentVersion  string `json:"currentVersion"`
+	LatestVersion   string `json:"latestVersion"`
+	UpdateAvailable bool   `json:"updateAvailable"`
+	ReleaseURL      string `json:"releaseURL"`
+}
+
 type Server struct {
 	token         string
 	addr          string
@@ -46,12 +56,20 @@ type Server struct {
 	openURL       OpenURLFunc
 	onThemeChange func(dark bool)
 	onAttention   func()
+	appVersion    string
+	updateMu      sync.Mutex
+	updateCache   AppUpdateInfo
+	updateAt      time.Time
 	upgrader      websocket.Upgrader
 }
 
 func (s *Server) SetHooks(onThemeChange func(dark bool), onAttention func()) {
 	s.onThemeChange = onThemeChange
 	s.onAttention = onAttention
+}
+
+func (s *Server) SetAppVersion(version string) {
+	s.appVersion = strings.TrimSpace(version)
 }
 
 func New(store *config.Store, resolver *runtime.Resolver, ptyManager *pty.Manager, pickDir DirectoryPickerFunc, pickImage ImagePickerFunc, openURL OpenURLFunc) *Server {
@@ -85,6 +103,7 @@ func (s *Server) Start() (BootstrapInfo, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.withAuth(s.handleHealth))
+	mux.HandleFunc("/api/app/update", s.withAuth(s.handleAppUpdate))
 	mux.HandleFunc("/api/config", s.withAuth(s.handleConfig))
 	mux.HandleFunc("/api/theme-scheme", s.withAuth(s.handleThemeScheme))
 	mux.HandleFunc("/api/workspaces", s.withAuth(s.handleWorkspaces))
@@ -93,6 +112,7 @@ func (s *Server) Start() (BootstrapInfo, error) {
 	mux.HandleFunc("/api/dialog/directory", s.withAuth(s.handlePickDirectory))
 	mux.HandleFunc("/api/dialog/image", s.withAuth(s.handlePickImage))
 	mux.HandleFunc("/api/open-url", s.withAuth(s.handleOpenURL))
+	mux.HandleFunc("/api/open-path", s.withAuth(s.handleOpenPath))
 	mux.HandleFunc("/api/sessions/snapshot", s.withAuth(s.handleSessionSnapshot))
 	mux.HandleFunc("/api/sessions", s.withAuth(s.handleSessions))
 	mux.HandleFunc("/api/sessions/", s.withAuth(s.handleSessionByID))
@@ -379,6 +399,87 @@ func (s *Server) handleOpenURL(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (s *Server) handleOpenPath(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Path) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is required"})
+		return
+	}
+	clean := filepath.Clean(body.Path)
+	if _, err := os.Stat(clean); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "path not found"})
+		return
+	}
+	if err := openPathInFileManager(clean); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	cur := s.appVersion
+	if cur == "" {
+		cur = "dev"
+	}
+
+	s.updateMu.Lock()
+	if !s.updateAt.IsZero() && time.Since(s.updateAt) < 30*time.Minute {
+		cached := s.updateCache
+		s.updateMu.Unlock()
+		writeJSON(w, http.StatusOK, cached)
+		return
+	}
+	s.updateMu.Unlock()
+
+	info := AppUpdateInfo{
+		CurrentVersion: cur,
+		ReleaseURL:     "https://github.com/genai-io/san-desktop/releases/latest",
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/genai-io/san-desktop/releases/latest", nil)
+	if err == nil {
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "san-desktop")
+		resp, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var rel struct {
+					TagName string `json:"tag_name"`
+					HTMLURL string `json:"html_url"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&rel) == nil && rel.TagName != "" {
+					info.LatestVersion = rel.TagName
+					if rel.HTMLURL != "" {
+						info.ReleaseURL = rel.HTMLURL
+					}
+					info.UpdateAvailable = isNewerVersion(rel.TagName, cur)
+				}
+			}
+		}
+	}
+
+	s.updateMu.Lock()
+	s.updateCache = info
+	s.updateAt = time.Now()
+	s.updateMu.Unlock()
+
+	writeJSON(w, http.StatusOK, info)
+}
+
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -612,6 +713,54 @@ func openInSystemBrowser(rawURL string) error {
 	default:
 		return exec.Command("xdg-open", rawURL).Start()
 	}
+}
+
+func openPathInFileManager(path string) error {
+	switch goruntime.GOOS {
+	case "darwin":
+		return exec.Command("open", path).Start()
+	case "windows":
+		return exec.Command("explorer", path).Start()
+	default:
+		return exec.Command("xdg-open", path).Start()
+	}
+}
+
+func isNewerVersion(latest, current string) bool {
+	if latest == "" || current == "" || current == "dev" {
+		return false
+	}
+	lParts, lOK := parseSemver(latest)
+	cParts, cOK := parseSemver(current)
+	if !lOK || !cOK {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		if lParts[i] != cParts[i] {
+			return lParts[i] > cParts[i]
+		}
+	}
+	return false
+}
+
+func parseSemver(raw string) ([3]int, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 {
+		return [3]int{}, false
+	}
+	var out [3]int
+	for i := 0; i < len(parts) && i < 3; i++ {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return [3]int{}, false
+		}
+		out[i] = n
+	}
+	return out, true
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

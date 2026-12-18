@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Download, RefreshCw, X } from 'lucide-react';
-import type { SanStatus, Settings } from '../lib/api';
+import { useEffect, useState } from 'react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Download, RefreshCw, X } from 'lucide-react';
+import { api, type AppUpdateInfo, type SanStatus, type Settings } from '../lib/api';
 import { AUTO_THEME_ID, FONT_PRESETS, THEMES, type AppTheme } from '../themes/palettes';
 import { SanLogo } from './SanLogo';
 
@@ -29,6 +29,21 @@ export function SettingsDrawer({
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [customPath, setCustomPath] = useState(settings.sanBinaryPath);
   const [advancedOpen, setAdvancedOpen] = useState(Boolean(settings.sanBinaryPath));
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    api
+      .checkAppUpdate()
+      .then((info) => {
+        if (!cancelled) setAppUpdate(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -371,6 +386,30 @@ export function SettingsDrawer({
               )}
             </div>
           </section>
+
+          {appUpdate && (
+            <div
+              className="pt-3 border-t flex items-center justify-between text-[11px]"
+              style={{ borderColor: theme.border, color: theme.textMuted }}
+            >
+              <span className="font-mono">
+                San Desktop {appUpdate.currentVersion}
+              </span>
+              {appUpdate.updateAvailable ? (
+                <button
+                  type="button"
+                  onClick={() => void api.openExternalURL(appUpdate.releaseURL)}
+                  className="inline-flex items-center gap-1 font-medium cursor-pointer hover:underline"
+                  style={{ color: theme.accent }}
+                >
+                  <span>Update {appUpdate.latestVersion}</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </button>
+              ) : (
+                <span className="opacity-70">Up to date</span>
+              )}
+            </div>
+          )}
         </div>
       </aside>
     </div>

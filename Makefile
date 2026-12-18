@@ -1,4 +1,5 @@
 APP_NAME := San
+APP_VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 BIN := bin/san-app
 LOCAL_SAN := bin/san
 SAN_BIN := $(if $(wildcard $(LOCAL_SAN)),$(LOCAL_SAN),$(shell which san 2>/dev/null))
@@ -10,7 +11,7 @@ frontend:
 
 build: frontend
 	@mkdir -p bin
-	go build -tags production -ldflags="-s -w" -o $(BIN) .
+	go build -tags production -ldflags="-s -w -X main.AppVersion=$(APP_VERSION)" -o $(BIN) .
 
 run: build
 	./$(BIN)

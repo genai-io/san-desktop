@@ -51,7 +51,6 @@ jobs:
           if [ -n "$REQUESTED_SAN" ] && [ "$REQUESTED_SAN" != "latest" ]; then
             SAN_TAG="$REQUESTED_SAN"
           elif [ -n "$RELEASE_TAG" ]; then
-            # If san-desktop tag matches a genai-io/san release tag (e.g. v1.26.0), pin to it.
             if curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/genai-io/san/releases/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
               SAN_TAG="$RELEASE_TAG"
             fi
@@ -86,13 +85,13 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -161,11 +160,33 @@ jobs:
 
       - name: Build macOS app bundle & DMG
         if: matrix.platform == 'darwin'
+        env:
+          APP_VERSION: ${{ needs.resolve-version.outputs.release_tag || 'dev' }}
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           mkdir -p dist/San.app/Contents/MacOS dist/San.app/Contents/Resources
-          go build $EMBED_TAG -ldflags="-s -w" -o dist/San.app/Contents/MacOS/san-app .
+          go build $EMBED_TAG -ldflags="-s -w -X main.AppVersion=${APP_VERSION}" -o dist/San.app/Contents/MacOS/san-app .
           cp build/Info.plist dist/San.app/Contents/Info.plist
           cp build/San.icns dist/San.app/Contents/Resources/San.icns
+
+          if [ -n "$APPLE_CERTIFICATE_P12" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/san-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 16)"
+            echo "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            codesign --deep --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" dist/San.app
+          fi
+
           ditto -c -k --sequesterRsrc --keepParent dist/San.app dist/San-darwin-${{ matrix.arch }}.zip
           mkdir -p dist/dmg-stage
           cp -R dist/San.app dist/dmg-stage/
@@ -173,24 +194,34 @@ jobs:
           hdiutil create -volname "San" -srcfolder dist/dmg-stage -ov -format UDZO dist/San-darwin-${{ matrix.arch }}.dmg
           rm -rf dist/dmg-stage
 
+          if [ -n "$APPLE_CERTIFICATE_P12" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
+            xcrun notarytool submit dist/San-darwin-${{ matrix.arch }}.dmg \
+              --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple dist/San-darwin-${{ matrix.arch }}.dmg
+          fi
+
       - name: Build Windows executable
         if: matrix.platform == 'windows'
         shell: bash
+        env:
+          APP_VERSION: ${{ needs.resolve-version.outputs.release_tag || 'dev' }}
         run: |
           mkdir -p dist
           go install github.com/tc-hib/go-winres@latest
           "$(go env GOPATH)/bin/go-winres" simply --icon build/San.ico --manifest gui --arch ${{ matrix.arch }}
-          go build $EMBED_TAG -ldflags="-H=windowsgui -s -w" -o dist/San-windows-${{ matrix.arch }}.exe .
+          go build $EMBED_TAG -ldflags="-H=windowsgui -s -w -X main.AppVersion=${APP_VERSION}" -o dist/San-windows-${{ matrix.arch }}.exe .
           rm -f rsrc_windows_*.syso
 
       - name: Build Linux binary
         if: matrix.platform == 'linux'
+        env:
+          APP_VERSION: ${{ needs.resolve-version.outputs.release_tag || 'dev' }}
         run: |
           mkdir -p dist
-          go build $EMBED_TAG -ldflags="-s -w" -o dist/san-app .
+          go build $EMBED_TAG -ldflags="-s -w -X main.AppVersion=${APP_VERSION}" -o dist/san-app .
           tar -czf dist/San-linux-${{ matrix.arch }}.tar.gz -C dist san-app
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: san-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
@@ -204,12 +235,16 @@ jobs:
     if: needs.resolve-version.outputs.release_tag != ''
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum San-* > SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
@@ -217,7 +252,7 @@ jobs:
           RELEASE_TAG: ${{ needs.resolve-version.outputs.release_tag }}
           SAN_TAG: ${{ needs.resolve-version.outputs.san_tag }}
         run: |
-          NOTES="San Desktop ${RELEASE_TAG} (bundles [genai-io/san ${SAN_TAG}](https://github.com/genai-io/san/releases/tag/${SAN_TAG}))."
+          NOTES="San Desktop ${RELEASE_TAG} — bundles [genai-io/san ${SAN_TAG}](https://github.com/genai-io/san/releases/tag/${SAN_TAG})."
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release-assets/* --clobber
           else

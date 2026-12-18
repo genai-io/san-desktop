@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
+  FolderOpen,
   FolderPlus,
   History,
   ImagePlus,
@@ -1051,6 +1052,7 @@ export function App() {
                 onExit={handleSessionExit}
                 onRestart={(id) => void restartSession(id)}
                 onClose={(id) => void closeSession(id)}
+                onAttachImage={() => void handleAttachImage()}
                 onActivity={handleSessionActivity}
                 onAttention={handleSessionAttention}
               />
@@ -1095,6 +1097,18 @@ export function App() {
           >
             <TerminalIcon className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
             <span>Open shell</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target = openMenu.path;
+              setOpenMenu(null);
+              void api.openPath(target);
+            }}
+            className={`w-full flex items-center gap-2 px-3 py-1.5 text-left cursor-pointer ${hoverBg}`}
+          >
+            <FolderOpen className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
+            <span>{isMac ? 'Reveal in Finder' : platform === 'windows' ? 'Open in Explorer' : 'Open folder'}</span>
           </button>
           {projects.length > 1 && (
             <>

@@ -74,6 +74,13 @@ export interface UpdateResult {
   output: string;
 }
 
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseURL: string;
+}
+
 class ApiClient {
   private bootstrap: BootstrapInfo | null = null;
 
@@ -182,6 +189,17 @@ class ApiClient {
       method: 'POST',
       body: JSON.stringify({ url }),
     });
+  }
+
+  openPath(path: string): Promise<{ ok: boolean }> {
+    return this.request('/api/open-path', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    });
+  }
+
+  checkAppUpdate(): Promise<AppUpdateInfo> {
+    return this.request('/api/app/update');
   }
 
   listSessions(): Promise<{ sessions: SessionInfo[] }> {

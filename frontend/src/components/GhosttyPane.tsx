@@ -1,6 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { FitAddon, Terminal, init as initGhostty } from 'ghostty-web';
-import { ArrowDown, Image as ImageIcon, RotateCcw, X, ZoomIn } from 'lucide-react';
+import {
+  ArrowDown,
+  ChevronDown,
+  ChevronUp,
+  Clipboard,
+  Copy,
+  Eraser,
+  FolderOpen,
+  Image as ImageIcon,
+  ImagePlus,
+  RotateCcw,
+  Search,
+  X,
+  ZoomIn,
+} from 'lucide-react';
 import { api, type SessionInfo, type Settings } from '../lib/api';
 import {
   renderBoxOrBlockCell,
@@ -149,6 +163,7 @@ interface GhosttyPaneProps {
   onExit: (sessionId: string, code: number) => void;
   onRestart: (sessionId: string) => void;
   onClose: (sessionId: string) => void;
+  onAttachImage?: () => void;
   onActivity?: (sessionId: string) => void;
   onAttention?: (sessionId: string, message?: string) => void;
 }
@@ -163,6 +178,7 @@ export function GhosttyPane({
   onExit,
   onRestart,
   onClose,
+  onAttachImage,
   onActivity,
   onAttention,
 }: GhosttyPaneProps) {
@@ -196,6 +212,26 @@ export function GhosttyPane({
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
   const scrolledUpRef = useRef(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatches, setSearchMatches] = useState<
+    Array<{ bufferRow: number; col: number; cols: number }>
+  >([]);
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [searchHighlight, setSearchHighlight] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    hasSelection: boolean;
+  } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchOpenRef = useRef(false);
+  searchOpenRef.current = searchOpen;
 
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -257,12 +293,147 @@ export function GhosttyPane({
   };
 
   const focusTerminal = () => {
-    if (suspendedRef.current) return;
+    if (suspendedRef.current || searchOpenRef.current) return;
     syncImePosition();
     const ta = imeInputRef.current;
     if (ta) {
       ta.focus({ preventScroll: true });
     }
+  };
+
+  const clearTerminalView = () => {
+    const term = termRef.current;
+    if (term && term.wasmTerm && !term.wasmTerm.isAlternateScreen()) {
+      term.clear();
+    }
+    sendTextInput('\x0c');
+    focusTerminal();
+  };
+
+  const computeMatchHighlight = (match: { bufferRow: number; col: number; cols: number } | null) => {
+    const term = termRef.current;
+    if (!match || !term || !term.wasmTerm || !term.renderer) {
+      setSearchHighlight(null);
+      return;
+    }
+    const sbLen = term.wasmTerm.isAlternateScreen() ? 0 : term.getScrollbackLength();
+    const vpY = term.wasmTerm.isAlternateScreen() ? 0 : Math.round(term.getViewportY());
+    const topRow = sbLen - vpY;
+    const screenRow = match.bufferRow - topRow;
+    if (screenRow < 0 || screenRow >= term.rows) {
+      setSearchHighlight(null);
+      return;
+    }
+    setSearchHighlight({
+      x: Math.round(match.col * term.renderer.charWidth),
+      y: Math.round(screenRow * term.renderer.charHeight),
+      w: Math.max(4, Math.round(match.cols * term.renderer.charWidth)),
+      h: Math.round(term.renderer.charHeight),
+    });
+  };
+
+  const jumpToSearchMatch = (
+    list: Array<{ bufferRow: number; col: number; cols: number }>,
+    idx: number,
+  ) => {
+    const term = termRef.current;
+    if (!term || !term.wasmTerm || list.length === 0) {
+      setSearchHighlight(null);
+      return;
+    }
+    const safeIdx = ((idx % list.length) + list.length) % list.length;
+    setSearchIndex(safeIdx);
+    const match = list[safeIdx];
+    if (!term.wasmTerm.isAlternateScreen()) {
+      const sbLen = term.getScrollbackLength();
+      const targetVpY = Math.max(0, Math.min(sbLen, sbLen - match.bufferRow + Math.floor(term.rows / 2)));
+      term.scrollToLine(targetVpY);
+    }
+    requestAnimationFrame(() => computeMatchHighlight(match));
+  };
+
+  const runTerminalSearch = (query: string) => {
+    const term = termRef.current;
+    const needle = query.trim().toLowerCase();
+    if (!term || !term.wasmTerm || !needle) {
+      setSearchMatches([]);
+      setSearchIndex(0);
+      setSearchHighlight(null);
+      return;
+    }
+
+    const cols = term.cols;
+    const rows = term.rows;
+    const isAlt = term.wasmTerm.isAlternateScreen();
+    const sbLen = isAlt ? 0 : term.getScrollbackLength();
+    const found: Array<{ bufferRow: number; col: number; cols: number }> = [];
+
+    const scanCells = (
+      bufferRow: number,
+      cells: ReturnType<typeof term.wasmTerm.getViewport> | null,
+      offset: number,
+    ) => {
+      if (!cells) return;
+      let text = '';
+      const colStart: number[] = [];
+      const colSpan: number[] = [];
+      for (let c = 0; c < cols; c++) {
+        const cell = cells[offset + c];
+        if (!cell || cell.width === 0) continue;
+        const cp = cell.codepoint;
+        const ch = !cp || cp === KITTY_PLACEHOLDER ? ' ' : String.fromCodePoint(cp);
+        const w = cell.width || 1;
+        for (let k = 0; k < ch.length; k++) {
+          colStart.push(c);
+          colSpan.push(w);
+        }
+        text += ch;
+      }
+      const lower = text.toLowerCase();
+      let from = 0;
+      while (from < lower.length) {
+        const pos = lower.indexOf(needle, from);
+        if (pos === -1) break;
+        const startCol = colStart[pos] ?? 0;
+        const endIdx = Math.min(colStart.length - 1, pos + needle.length - 1);
+        const endCol = (colStart[endIdx] ?? startCol) + (colSpan[endIdx] ?? 1);
+        found.push({ bufferRow, col: startCol, cols: Math.max(1, endCol - startCol) });
+        from = pos + Math.max(1, needle.length);
+      }
+    };
+
+    for (let r = 0; r < sbLen; r++) {
+      scanCells(r, term.getScrollbackLine(r), 0);
+    }
+    const vpCells = term.wasmTerm.getViewport();
+    for (let r = 0; r < rows; r++) {
+      scanCells(sbLen + r, vpCells, r * cols);
+    }
+
+    setSearchMatches(found);
+    if (found.length > 0) {
+      jumpToSearchMatch(found, found.length - 1);
+    } else {
+      setSearchIndex(0);
+      setSearchHighlight(null);
+    }
+  };
+
+  const openSearch = () => {
+    setCtxMenu(null);
+    setSearchOpen(true);
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  };
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchMatches([]);
+    setSearchHighlight(null);
+    searchOpenRef.current = false;
+    requestAnimationFrame(() => focusTerminal());
   };
 
   const handleClipboardEvent = (clipboardData: DataTransfer | null) => {
@@ -864,6 +1035,18 @@ export function GhosttyPane({
     };
     const onGlobalKeyRescue = (ev: KeyboardEvent) => {
       if (!activeRef.current) return;
+      const mod = platform === 'darwin' ? ev.metaKey : ev.ctrlKey;
+      const lower = ev.key.toLowerCase();
+      if ((platform === 'darwin' && mod && lower === 'f') || (platform !== 'darwin' && mod && ev.shiftKey && lower === 'f')) {
+        ev.preventDefault();
+        openSearch();
+        return;
+      }
+      if ((platform === 'darwin' && mod && lower === 'k') || (platform !== 'darwin' && mod && ev.shiftKey && lower === 'k')) {
+        ev.preventDefault();
+        clearTerminalView();
+        return;
+      }
       const activeEl = document.activeElement;
       if (activeEl === imeInputRef.current) return;
       if (
@@ -877,7 +1060,7 @@ export function GhosttyPane({
       // If user starts typing while focus is on <body> or a toolbar button,
       // immediately redirect focus into the terminal textarea so no input is lost.
       if (ev.metaKey && !ev.ctrlKey) {
-        if (ev.key.toLowerCase() === 'v') {
+        if (lower === 'v') {
           // Focus textarea without preventDefault so native paste (and voice-tool ⌘V) fires cleanly.
           focusTerminal();
         }
@@ -928,6 +1111,32 @@ export function GhosttyPane({
     };
   }, []);
 
+  // Re-run search whenever query changes while search bar is open
+  useEffect(() => {
+    if (!searchOpen) return;
+    runTerminalSearch(searchQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchOpen, searchQuery]);
+
+  // Dismiss terminal context menu on outside click or Escape
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const dismiss = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCtxMenu(null);
+        requestAnimationFrame(() => focusTerminal());
+      }
+    };
+    window.addEventListener('click', dismiss);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', dismiss);
+      window.removeEventListener('keydown', onKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ctxMenu]);
+
   // Listen for native Wails OS file drops & toolbar image insert events
   useEffect(() => {
     const onDropFiles = (ev: Event) => {
@@ -969,9 +1178,26 @@ export function GhosttyPane({
       onMouseUp={() => {
         // Re-focus our dedicated IME textarea right after click/selection ends
         // (SelectionManager calls parentElement.focus() on mousedown).
-        requestAnimationFrame(() => focusTerminal());
+        if (!searchOpenRef.current) {
+          requestAnimationFrame(() => focusTerminal());
+        }
       }}
-      onClick={() => focusTerminal()}
+      onClick={() => {
+        if (ctxMenu) setCtxMenu(null);
+        focusTerminal();
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        const menuW = 196;
+        const menuH = 220;
+        const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
+        const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
+        setCtxMenu({
+          x: Math.max(8, x),
+          y: Math.max(8, y),
+          hasSelection: Boolean(termRef.current?.hasSelection()),
+        });
+      }}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingFiles(true);
@@ -999,6 +1225,20 @@ export function GhosttyPane({
       >
         <div className="relative w-full h-full">
           <div ref={containerRef} className="ghostty-host w-full h-full" />
+          {searchHighlight && (
+            <div
+              className="pointer-events-none absolute rounded-xs"
+              style={{
+                left: `${searchHighlight.x}px`,
+                top: `${searchHighlight.y}px`,
+                width: `${searchHighlight.w}px`,
+                height: `${searchHighlight.h}px`,
+                backgroundColor: theme.accent,
+                opacity: 0.28,
+                boxShadow: `0 0 0 1px ${theme.accent}`,
+              }}
+            />
+          )}
           <div
             ref={overlayLayerRef}
             className="pointer-events-none absolute top-0 left-0 overflow-hidden"
@@ -1052,6 +1292,16 @@ export function GhosttyPane({
                 if (lower === 'a' && isMac) {
                   e.preventDefault();
                   sendTextInput('\x01');
+                  return;
+                }
+                if ((isMac && lower === 'f') || (!isMac && ev.shiftKey && lower === 'f')) {
+                  e.preventDefault();
+                  openSearch();
+                  return;
+                }
+                if ((isMac && lower === 'k') || (!isMac && ev.shiftKey && lower === 'k')) {
+                  e.preventDefault();
+                  clearTerminalView();
                   return;
                 }
               }
@@ -1117,6 +1367,207 @@ export function GhosttyPane({
           />
         </div>
       </div>
+
+      {searchOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          className="absolute top-3 right-4 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border shadow-lg text-xs"
+          style={{
+            backgroundColor: theme.chromeBg,
+            borderColor: theme.border,
+            color: theme.text,
+          }}
+        >
+          <Search className="w-3.5 h-3.5 shrink-0" style={{ color: theme.textMuted }} />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                closeSearch();
+              } else if (e.key === 'Enter' && searchMatches.length > 0) {
+                e.preventDefault();
+                jumpToSearchMatch(searchMatches, searchIndex + (e.shiftKey ? -1 : 1));
+              }
+            }}
+            placeholder="Find in terminal…"
+            className="w-40 bg-transparent outline-none text-xs"
+            style={{ color: theme.text }}
+          />
+          <span className="font-mono text-[10px] min-w-[36px] text-right" style={{ color: theme.textMuted }}>
+            {searchQuery.trim()
+              ? searchMatches.length > 0
+                ? `${searchIndex + 1}/${searchMatches.length}`
+                : '0/0'
+              : ''}
+          </span>
+          <button
+            type="button"
+            disabled={searchMatches.length === 0}
+            onClick={() => jumpToSearchMatch(searchMatches, searchIndex - 1)}
+            className="p-1 rounded-md cursor-pointer disabled:opacity-30 hover:opacity-80"
+            title="Previous match (Shift+Enter)"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={searchMatches.length === 0}
+            onClick={() => jumpToSearchMatch(searchMatches, searchIndex + 1)}
+            className="p-1 rounded-md cursor-pointer disabled:opacity-30 hover:opacity-80"
+            title="Next match (Enter)"
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={closeSearch}
+            className="p-1 rounded-md cursor-pointer opacity-70 hover:opacity-100"
+            title="Close (Esc)"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {ctxMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          className="fixed z-50 w-48 py-1 rounded-xl border shadow-xl text-xs"
+          style={{
+            top: `${ctxMenu.y}px`,
+            left: `${ctxMenu.x}px`,
+            backgroundColor: theme.chromeBg,
+            borderColor: theme.border,
+            color: theme.text,
+          }}
+        >
+          {ctxMenu.hasSelection && (
+            <button
+              type="button"
+              onClick={() => {
+                const sel = termRef.current?.getSelection();
+                if (sel) {
+                  void navigator.clipboard?.writeText(sel);
+                  termRef.current?.clearSelection();
+                }
+                setCtxMenu(null);
+                focusTerminal();
+              }}
+              className={`w-full flex items-center justify-between px-3 py-1.5 text-left cursor-pointer ${
+                theme.kind === 'dark' ? 'hover:bg-white/8' : 'hover:bg-black/5'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Copy className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
+                Copy
+              </span>
+              <span className="font-mono text-[10px]" style={{ color: theme.textMuted }}>
+                {isMac ? '⌘C' : 'Ctrl+C'}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={async () => {
+              setCtxMenu(null);
+              try {
+                const text = await navigator.clipboard?.readText();
+                if (text) {
+                  sendBracketedPaste(text);
+                } else {
+                  sendRawBytes(new Uint8Array([0x16]));
+                }
+              } catch {
+                sendRawBytes(new Uint8Array([0x16]));
+              }
+              focusTerminal();
+            }}
+            className={`w-full flex items-center justify-between px-3 py-1.5 text-left cursor-pointer ${
+              theme.kind === 'dark' ? 'hover:bg-white/8' : 'hover:bg-black/5'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <Clipboard className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
+              Paste
+            </span>
+            <span className="font-mono text-[10px]" style={{ color: theme.textMuted }}>
+              {isMac ? '⌘V' : 'Ctrl+V'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={openSearch}
+            className={`w-full flex items-center justify-between px-3 py-1.5 text-left cursor-pointer ${
+              theme.kind === 'dark' ? 'hover:bg-white/8' : 'hover:bg-black/5'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <Search className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
+              Find…
+            </span>
+            <span className="font-mono text-[10px]" style={{ color: theme.textMuted }}>
+              {isMac ? '⌘F' : 'Ctrl+⇧F'}
+            </span>
+          </button>
+          {onAttachImage && (
+            <button
+              type="button"
+              onClick={() => {
+                setCtxMenu(null);
+                onAttachImage();
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-1.5 text-left cursor-pointer ${
+                theme.kind === 'dark' ? 'hover:bg-white/8' : 'hover:bg-black/5'
+              }`}
+            >
+              <ImagePlus className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
+              Attach Image…
+            </button>
+          )}
+          <div className="my-1 border-t" style={{ borderColor: theme.border }} />
+          <button
+            type="button"
+            onClick={() => {
+              setCtxMenu(null);
+              clearTerminalView();
+            }}
+            className={`w-full flex items-center justify-between px-3 py-1.5 text-left cursor-pointer ${
+              theme.kind === 'dark' ? 'hover:bg-white/8' : 'hover:bg-black/5'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <Eraser className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
+              Clear
+            </span>
+            <span className="font-mono text-[10px]" style={{ color: theme.textMuted }}>
+              {isMac ? '⌘K' : 'Ctrl+⇧K'}
+            </span>
+          </button>
+          {session.workDir && (
+            <button
+              type="button"
+              onClick={() => {
+                setCtxMenu(null);
+                void api.openPath(session.workDir);
+                focusTerminal();
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-1.5 text-left cursor-pointer ${
+                theme.kind === 'dark' ? 'hover:bg-white/8' : 'hover:bg-black/5'
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
+              {isMac ? 'Reveal in Finder' : platform === 'windows' ? 'Open in Explorer' : 'Open Folder'}
+            </button>
+          )}
+        </div>
+      )}
 
       {lightboxSrc && (
         <div

@@ -32,6 +32,8 @@ var embeddedFrontend embed.FS
 //go:embed build/appicon.png
 var appIconPNG []byte
 
+var AppVersion = "dev"
+
 func main() {
 	webMode := flag.Bool("web", false, "Run as local web app instead of native desktop window")
 	webAddr := flag.String("addr", "127.0.0.1:4173", "Listen address for --web mode")
@@ -99,6 +101,7 @@ func main() {
 	}
 
 	srv := server.New(store, resolver, ptyManager, pickDir, pickImage, openURL)
+	srv.SetAppVersion(AppVersion)
 	bootstrap, err := srv.Start()
 	if err != nil {
 		log.Fatalf("start internal backend server: %v", err)
@@ -256,6 +259,7 @@ func main() {
 
 func runWebMode(addr string, store *config.Store, resolver *sanrt.Resolver, ptyManager *pty.Manager) {
 	srv := server.New(store, resolver, ptyManager, nil, nil, nil)
+	srv.SetAppVersion(AppVersion)
 	bootstrap, err := srv.Start()
 	if err != nil {
 		log.Fatalf("start backend: %v", err)

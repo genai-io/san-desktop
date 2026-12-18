@@ -15,6 +15,12 @@ Open a window, start a thought — no terminal setup, no visual noise.
 brew install --cask genai-io/san/san-desktop
 ```
 
+### Windows (Scoop)
+
+```powershell
+scoop install https://raw.githubusercontent.com/genai-io/san-desktop/main/scoop/san-desktop.json
+```
+
 ### Direct Installers
 
 Each release bundles the matching `san` runtime — download, open, and go:
@@ -41,6 +47,8 @@ Each release bundles the matching `san` runtime — download, open, and go:
 | `⌘T` / `Ctrl+T` | New session |
 | `⌘W` / `Ctrl+W` | Close session |
 | `⌘B` / `Ctrl+B` | Toggle sidebar |
+| `⌘F` / `Ctrl+⇧F` | Find in terminal |
+| `⌘K` / `Ctrl+⇧K` | Clear terminal |
 | `⌘,` / `Ctrl+,` | Settings |
 | `⌘1`–`⌘9` / `Ctrl+1`–`9` | Switch session |
 | `⌘+` / `⌘-` / `⌘0` | Font size |
@@ -53,3 +61,7 @@ cd frontend && npm install && cd ..
 make run         # Launch locally
 make dmg-mac     # Build macOS .app & .dmg
 ```
+
+## License
+
+[Apache-2.0](LICENSE)
