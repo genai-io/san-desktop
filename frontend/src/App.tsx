@@ -119,7 +119,6 @@ export function App() {
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
       : false,
   );
-  const [terminalThemeKey, setTerminalThemeKey] = useState('bright-white');
   const [activeId, setActiveId] = useState<string | null>(null);
   const [activityMap, setActivityMap] = useState<Record<string, 'streaming' | 'unread'>>({});
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
@@ -133,7 +132,6 @@ export function App() {
   settingsRef.current = settings;
   const activeIdRef = useRef<string | null>(activeId);
   activeIdRef.current = activeId;
-  const themeSwitchTimerRef = useRef<number | null>(null);
   const quietTimersRef = useRef<Record<string, number>>({});
   const sessionReadyAtRef = useRef<Record<string, number>>({});
   const snapshotTimerRef = useRef<number | null>(null);
@@ -449,7 +447,6 @@ export function App() {
         const resolved = resolveTheme(cfg.theme, prefersDark);
         setSanStatus(health.san);
         setSettings(cfg);
-        setTerminalThemeKey(resolved.id);
         if (cfg.theme === AUTO_THEME_ID) {
           await api.setThemeScheme(resolved.kind === 'dark').catch(() => {});
         }
@@ -609,23 +606,6 @@ export function App() {
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
-
-  // Debounce terminal remount whenever resolved theme ID changes
-  useEffect(() => {
-    if (!ready) return;
-    if (themeSwitchTimerRef.current !== null) {
-      window.clearTimeout(themeSwitchTimerRef.current);
-    }
-    themeSwitchTimerRef.current = window.setTimeout(() => {
-      themeSwitchTimerRef.current = null;
-      setTerminalThemeKey(theme.id);
-    }, 45);
-    return () => {
-      if (themeSwitchTimerRef.current !== null) {
-        window.clearTimeout(themeSwitchTimerRef.current);
-      }
-    };
-  }, [ready, theme.id]);
 
   // Clear unread/streaming indicator when switching to a session
   useEffect(() => {
@@ -1242,7 +1222,7 @@ export function App() {
           ) : (
             sessions.map((s) => (
               <GhosttyPane
-                key={`${s.id}-${restartCounts[s.id] ?? 0}-${terminalThemeKey}`}
+                key={`${s.id}-${restartCounts[s.id] ?? 0}`}
                 session={s}
                 active={s.id === activeId}
                 suspended={settingsOpen}

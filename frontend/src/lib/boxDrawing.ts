@@ -159,6 +159,7 @@ export function renderBoxOrBlockCell(
   cell: BoxCell,
   col: number,
   row: number,
+  overrideFill?: string,
 ): boolean {
   const cp = cell.codepoint;
   if (cp < 0x2500 || cp > 0x259f) {
@@ -187,7 +188,9 @@ export function renderBoxOrBlockCell(
   const yMid = cyLight + tLight / 2;
 
   let fill: string;
-  if (renderer.isInSelection(col, row)) {
+  if (overrideFill) {
+    fill = overrideFill;
+  } else if (renderer.isInSelection(col, row)) {
     fill = renderer.theme.selectionForeground;
   } else if (cell.flags & FLAG_INVERSE) {
     fill = renderer.rgbToCSS(cell.bg_r, cell.bg_g, cell.bg_b);

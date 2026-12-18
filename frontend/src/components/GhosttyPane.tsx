@@ -17,10 +17,10 @@ import {
 } from 'lucide-react';
 import { api, type SessionInfo, type Settings } from '../lib/api';
 import {
-  renderBoxOrBlockCell,
-  type BoxCell,
-  type GhosttyRendererLike,
-} from '../lib/boxDrawing';
+  createFastRenderer,
+  type FastRendererController,
+  type FastRendererLike,
+} from '../lib/fastRender';
 import type { AppTheme } from '../themes/palettes';
 
 const KITTY_PLACEHOLDER = 0x10eeee;
@@ -261,6 +261,8 @@ export function GhosttyPane({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const fastRendererRef = useRef<FastRendererController | null>(null);
+  const mountedThemeIdRef = useRef<string>('');
   const kittyImagesRef = useRef<Map<number, StoredKittyImage>>(new Map());
   const composingRef = useRef(false);
   const lastCompositionRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
@@ -270,16 +272,29 @@ export function GhosttyPane({
     h: -1,
     fs: -1,
   });
-  const wheelAccumRef = useRef<{ dy: number; lastAt: number; rectLeft: number; rectTop: number }>({
+  const wheelAccumRef = useRef<{
+    dy: number;
+    lastAt: number;
+    rectLeft: number;
+    rectTop: number;
+    clientX: number;
+    clientY: number;
+    mouseTracked: boolean;
+  }>({
     dy: 0,
     lastAt: 0,
     rectLeft: 0,
     rectTop: 0,
+    clientX: 0,
+    clientY: 0,
+    mouseTracked: false,
   });
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const fontSizeRef = useRef(settings.fontSize);
   fontSizeRef.current = settings.fontSize;
+  const prevFontSizeRef = useRef(settings.fontSize);
+  const toastTimerRef = useRef<number | null>(null);
 
   const [exitedCode, setExitedCode] = useState<number | null>(
     session.status === 'exited' ? session.exitCode : null,
@@ -287,6 +302,8 @@ export function GhosttyPane({
   const [connectionState, setConnectionState] = useState<'connecting' | 'open' | 'closed'>('connecting');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightboxZoom, setLightboxZoom] = useState(1);
+  const [toast, setToast] = useState<string | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
   const scrolledUpRef = useRef(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -322,6 +339,25 @@ export function GhosttyPane({
   useEffect(() => {
     setExitedCode(session.status === 'exited' ? session.exitCode : null);
   }, [session.status, session.exitCode]);
+
+  const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 900);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const sendRawBytes = (bytes: Uint8Array) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -743,6 +779,10 @@ export function GhosttyPane({
     let ws: WebSocket | null = null;
     let overlayRaf = 0;
     let writeRaf = 0;
+    let wheelRaf = 0;
+    let resizeTimer: number | null = null;
+    let lastSentCols = 0;
+    let lastSentRows = 0;
     let pendingChunks: Uint8Array[] = [];
     let pendingBytes = 0;
     let wsOpenedAt = 0;
@@ -887,18 +927,53 @@ export function GhosttyPane({
         detachOverlayWheel = () => overlayEl.removeEventListener('wheel', forwardOverlayWheel);
       }
 
-      // Smooth 1:1 trackpad & wheel scrolling for fullscreen TUI apps with SGR mouse tracking.
+      const flushWheel = () => {
+        wheelRaf = 0;
+        if (disposed || !term || !term.wasmTerm || !term.renderer) return;
+        const acc = wheelAccumRef.current;
+        const stepPx = Math.max(14, Math.round(term.renderer.charHeight || 19));
+        const rawSteps = Math.trunc(acc.dy / stepPx);
+        if (rawSteps === 0) return;
+        acc.dy -= rawSteps * stepPx;
+
+        const mag = Math.abs(rawSteps);
+        const count = mag >= 3 ? Math.min(12, Math.round(mag * 1.35)) : mag;
+        const down = rawSteps > 0;
+
+        if (acc.mouseTracked) {
+          const col = Math.max(
+            1,
+            Math.min(
+              term.cols,
+              Math.floor((acc.clientX - acc.rectLeft) / term.renderer.charWidth) + 1,
+            ),
+          );
+          const row = Math.max(
+            1,
+            Math.min(
+              term.rows,
+              Math.floor((acc.clientY - acc.rectTop) / term.renderer.charHeight) + 1,
+            ),
+          );
+          const btn = down ? 65 : 64;
+          sendTextInput(`\x1b[<${btn};${col};${row}M`.repeat(count));
+        } else {
+          sendTextInput((down ? '\x1b[B' : '\x1b[A').repeat(count));
+        }
+      };
+
       term.attachCustomWheelEventHandler((ev: WheelEvent) => {
         if (!term || !term.wasmTerm || !term.renderer) return false;
         const mouseTracked = term.hasMouseTracking();
         const altScreen = term.wasmTerm.isAlternateScreen();
         if (!mouseTracked && !altScreen) return false;
 
+        const linePx = Math.max(14, Math.round(term.renderer.charHeight || 19));
         let dy = ev.deltaY;
         if (ev.deltaMode === WheelEvent.DOM_DELTA_LINE) {
-          dy *= 24;
+          dy *= linePx;
         } else if (ev.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
-          dy *= 24 * Math.max(1, term.rows);
+          dy *= linePx * Math.max(1, term.rows);
         }
         if (dy === 0) return true;
 
@@ -912,29 +987,12 @@ export function GhosttyPane({
         }
         acc.lastAt = now;
         acc.dy += dy;
+        acc.clientX = ev.clientX;
+        acc.clientY = ev.clientY;
+        acc.mouseTracked = mouseTracked;
 
-        const stepPx = 24;
-        const steps = Math.trunc(acc.dy / stepPx);
-        if (steps === 0) return true;
-        acc.dy -= steps * stepPx;
-
-        const count = Math.min(Math.abs(steps), 8);
-        const down = steps > 0;
-
-        if (mouseTracked) {
-          const col = Math.max(
-            1,
-            Math.min(term.cols, Math.floor((ev.clientX - acc.rectLeft) / term.renderer.charWidth) + 1),
-          );
-          const row = Math.max(
-            1,
-            Math.min(term.rows, Math.floor((ev.clientY - acc.rectTop) / term.renderer.charHeight) + 1),
-          );
-          const btn = down ? 65 : 64;
-          const seq = `\x1b[<${btn};${col};${row}M`;
-          sendTextInput(seq.repeat(count));
-        } else {
-          sendTextInput((down ? '\x1b[B' : '\x1b[A').repeat(count));
+        if (!wheelRaf) {
+          wheelRaf = requestAnimationFrame(flushWheel);
         }
         return true;
       });
@@ -953,27 +1011,7 @@ export function GhosttyPane({
       }
       term.focus = () => focusTerminal();
 
-      // Performance & craft hooks on ghostty-web's Canvas renderer:
-      // 1. Cache wasmTerm.getViewport() once per render() frame so ghostty-web's per-row
-      //    getLine(t) loop does 1 WASM copy instead of O(rows^2) copies + clones per frame.
-      // 2. Skip empty space cells in renderCellText (cuts ~75% of ctx.font/fillText calls).
-      // 3. Suppress U+10EEEE tofu boxes and render box-drawing/block glyphs as crisp vectors.
-      // 4. Sync Kitty image overlays synchronously in the same frame as terminal text.
-      const renderer = term.renderer as unknown as GhosttyRendererLike & {
-        hoveredHyperlinkId?: number;
-        render?: (
-          buffer: unknown,
-          forceAll?: boolean,
-          viewportY?: number,
-          termObj?: unknown,
-          scrollbarOpacity?: number,
-        ) => void;
-        renderCellText?: (
-          cell: BoxCell & { grapheme_len?: number; hyperlink_id?: number },
-          col: number,
-          row: number,
-        ) => void;
-      };
+      const renderer = term.renderer as unknown as FastRendererLike;
 
       type ViewportCells = ReturnType<NonNullable<Terminal['wasmTerm']>['getViewport']>;
       type ViewportCell = ViewportCells[number];
@@ -1014,6 +1052,7 @@ export function GhosttyPane({
         };
 
         renderer.render = (buffer, forceAll, viewportY, termObj, scrollbarOpacity) => {
+          if (!activeRef.current) return;
           if (buffer === wasmTermAny) {
             const dims = wasmTermAny.getDimensions();
             frameCols = dims.cols;
@@ -1036,56 +1075,15 @@ export function GhosttyPane({
         };
       }
 
-      if (renderer && typeof renderer.renderCellText === 'function') {
-        const origRenderCellText = renderer.renderCellText.bind(renderer);
-        const contrastCell: BoxCell & { grapheme_len?: number; hyperlink_id?: number } = {
-          codepoint: 0,
-          width: 1,
-          flags: 0,
-          fg_r: 148,
-          fg_g: 163,
-          fg_b: 184,
-          bg_r: 0,
-          bg_g: 0,
-          bg_b: 0,
-          grapheme_len: 0,
-          hyperlink_id: 0,
-        };
-        renderer.renderCellText = (cell, col, row) => {
-          const cp = cell.codepoint;
-          if (cp === KITTY_PLACEHOLDER) return;
-          if (
-            (cp === 0 || cp === 32) &&
-            !cell.grapheme_len &&
-            (cell.flags & 12) === 0 &&
-            !(cell.hyperlink_id && cell.hyperlink_id === renderer.hoveredHyperlinkId)
-          ) {
-            return;
-          }
-          if (renderBoxOrBlockCell(renderer, cell, col, row)) return;
-          // Enforce a readable contrast floor on light themes for near-white
-          // foreground glyphs on default canvas (e.g. san's #F4F4F5 breathing dot).
-          if (
-            themeRef.current.kind === 'light' &&
-            (cell.flags & 16) === 0 &&
-            cell.bg_r === 0 &&
-            cell.bg_g === 0 &&
-            cell.bg_b === 0 &&
-            0.2126 * cell.fg_r + 0.7152 * cell.fg_g + 0.0722 * cell.fg_b > 224
-          ) {
-            contrastCell.codepoint = cell.codepoint;
-            contrastCell.width = cell.width;
-            contrastCell.flags = cell.flags;
-            contrastCell.bg_r = 0;
-            contrastCell.bg_g = 0;
-            contrastCell.bg_b = 0;
-            contrastCell.grapheme_len = cell.grapheme_len;
-            contrastCell.hyperlink_id = cell.hyperlink_id;
-            origRenderCellText(contrastCell, col, row);
-            return;
-          }
-          origRenderCellText(cell, col, row);
-        };
+      if (renderer && typeof renderer.renderLine === 'function') {
+        const fast = createFastRenderer(
+          renderer,
+          themeRef.current.terminal,
+          themeRef.current.kind === 'light',
+        );
+        fastRendererRef.current = fast;
+        mountedThemeIdRef.current = themeRef.current.id;
+        renderer.renderLine = fast.renderLine;
       }
 
       fitAddon.fit();
@@ -1094,16 +1092,28 @@ export function GhosttyPane({
       termRef.current = term;
       fitRef.current = fitAddon;
 
-      const sendResize = (cols: number, rows: number) => {
+      const sendResizeNow = (cols: number, rows: number) => {
         if (ws && ws.readyState === WebSocket.OPEN && cols > 0 && rows > 0) {
+          if (cols === lastSentCols && rows === lastSentRows) return;
+          lastSentCols = cols;
+          lastSentRows = rows;
           ws.send(JSON.stringify({ type: 'resize', cols, rows }));
         }
       };
 
-      // Forward any terminal-generated responses (e.g. DSR cursor queries) to PTY.
+      const scheduleResize = (cols: number, rows: number) => {
+        if (resizeTimer !== null) {
+          window.clearTimeout(resizeTimer);
+        }
+        resizeTimer = window.setTimeout(() => {
+          resizeTimer = null;
+          if (!disposed) sendResizeNow(cols, rows);
+        }, 60);
+      };
+
       term.onData((data) => sendTextInput(data));
       term.onResize(({ cols, rows }) => {
-        sendResize(cols, rows);
+        scheduleResize(cols, rows);
         scheduleOverlay();
       });
       term.onScroll(() => {
@@ -1120,9 +1130,15 @@ export function GhosttyPane({
         if (disposed) return;
         wsOpenedAt = performance.now();
         setConnectionState('open');
+        if (resizeTimer !== null) {
+          window.clearTimeout(resizeTimer);
+          resizeTimer = null;
+        }
+        lastSentCols = 0;
+        lastSentRows = 0;
         if (fitAddon && term) {
           fitAddon.fit();
-          sendResize(term.cols, term.rows);
+          sendResizeNow(term.cols, term.rows);
         }
         if (activeRef.current) {
           focusTerminal();
@@ -1248,6 +1264,8 @@ export function GhosttyPane({
       disposed = true;
       if (overlayRaf) cancelAnimationFrame(overlayRaf);
       if (writeRaf) cancelAnimationFrame(writeRaf);
+      if (wheelRaf) cancelAnimationFrame(wheelRaf);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       detachOverlayWheel?.();
       pendingChunks = [];
       pendingBytes = 0;
@@ -1260,6 +1278,8 @@ export function GhosttyPane({
       kittyImagesRef.current.clear();
       for (const rec of overlayNodesRef.current.values()) rec.el.remove();
       overlayNodesRef.current.clear();
+      fastRendererRef.current = null;
+      mountedThemeIdRef.current = '';
       wsRef.current = null;
       fitRef.current = null;
       termRef.current = null;
@@ -1268,24 +1288,65 @@ export function GhosttyPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
 
-  // Live sync font & cursor style without restarting PTY
+  useEffect(() => {
+    const term = termRef.current;
+    const fast = fastRendererRef.current;
+    if (!term || !fast || mountedThemeIdRef.current === theme.id) return;
+    mountedThemeIdRef.current = theme.id;
+    const isLight = theme.kind === 'light';
+    fast.applyTheme(theme.terminal, isLight);
+    const isDark = !isLight;
+    for (const [id, entry] of kittyImagesRef.current.entries()) {
+      if (!entry.sanLogo) continue;
+      const nextLogo = isDark ? 'dark' : 'light';
+      if (entry.sanLogo === nextLogo) continue;
+      entry.sanLogo = nextLogo;
+      const rec = overlayNodesRef.current.get(id);
+      if (rec) {
+        rec.el.replaceChildren(createSanLogoSVG(isDark));
+      }
+    }
+    if (activeRef.current && term.wasmTerm && term.renderer) {
+      (term.renderer as unknown as FastRendererLike).render?.(
+        term.wasmTerm,
+        true,
+        term.getViewportY(),
+        term,
+        0,
+      );
+    }
+  }, [theme]);
+
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
     term.options.fontSize = settings.fontSize;
     term.options.fontFamily = settings.fontFamily;
     term.options.cursorStyle = settings.cursorStyle;
+    if (prevFontSizeRef.current !== settings.fontSize) {
+      prevFontSizeRef.current = settings.fontSize;
+      if (activeRef.current) showToast(`${settings.fontSize}px`);
+    }
     requestAnimationFrame(() => {
       fitRef.current?.fit();
       drawKittyOverlay();
     });
   }, [settings.fontSize, settings.fontFamily, settings.cursorStyle]);
 
-  // Refit & focus when tab becomes active or padding changes
   useEffect(() => {
     if (!active) return;
     const raf = requestAnimationFrame(() => {
       fitRef.current?.fit();
+      const term = termRef.current;
+      if (term?.wasmTerm && term.renderer) {
+        (term.renderer as unknown as FastRendererLike).render?.(
+          term.wasmTerm,
+          true,
+          term.getViewportY(),
+          term,
+          0,
+        );
+      }
       drawKittyOverlay();
       focusTerminal();
     });
@@ -1406,6 +1467,22 @@ export function GhosttyPane({
     runTerminalSearch(searchQuery);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchOpen, searchQuery]);
+
+  useEffect(() => {
+    setLightboxZoom(1);
+    if (!lightboxSrc) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setLightboxSrc(null);
+        requestAnimationFrame(() => focusTerminal());
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lightboxSrc]);
 
   // Dismiss terminal context menu on outside click or Escape
   useEffect(() => {
@@ -1570,6 +1647,7 @@ export function GhosttyPane({
                   if (sel) {
                     void navigator.clipboard?.writeText(sel);
                     termRef.current.clearSelection();
+                    showToast('Copied');
                   }
                   return;
                 }
@@ -1745,6 +1823,7 @@ export function GhosttyPane({
                 if (sel) {
                   void navigator.clipboard?.writeText(sel);
                   termRef.current?.clearSelection();
+                  showToast('Copied');
                 }
                 setCtxMenu(null);
                 focusTerminal();
@@ -1861,6 +1940,12 @@ export function GhosttyPane({
       {lightboxSrc && (
         <div
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-8"
+          onWheel={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const step = e.deltaY < 0 ? 0.15 : -0.15;
+            setLightboxZoom((z) => Math.min(3, Math.max(1, Math.round((z + step) * 100) / 100)));
+          }}
           onClick={(e) => {
             e.stopPropagation();
             setLightboxSrc(null);
@@ -1868,17 +1953,64 @@ export function GhosttyPane({
           }}
         >
           <div className="relative max-w-[90vw] max-h-[88vh] flex flex-col items-center gap-3">
-            <img
-              src={lightboxSrc}
-              alt="Inline preview"
-              className="max-w-full max-h-[82vh] rounded-xl shadow-2xl object-contain bg-white/5"
+            <div className="overflow-hidden rounded-xl shadow-2xl">
+              <img
+                src={lightboxSrc}
+                alt="Inline preview"
+                className="max-w-[88vw] max-h-[80vh] object-contain bg-white/5 transition-transform duration-100 ease-out"
+                style={{ transform: `scale(${lightboxZoom})` }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxZoom((z) => (z > 1 ? 1 : 1.75));
+                }}
+              />
+            </div>
+            <div
+              className="flex items-center gap-3 text-xs text-white/80"
               onClick={(e) => e.stopPropagation()}
-            />
-            <div className="flex items-center gap-2 text-xs text-white/80">
-              <ZoomIn className="w-3.5 h-3.5" />
-              <span>Click anywhere outside to close</span>
+            >
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const resp = await fetch(lightboxSrc);
+                    const blob = await resp.blob();
+                    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+                      await navigator.clipboard.write([
+                        new ClipboardItem({ [blob.type || 'image/png']: blob }),
+                      ]);
+                      showToast('Copied image');
+                    }
+                  } catch {
+                    showToast('Copy failed');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/12 hover:bg-white/20 text-white cursor-pointer transition-colors"
+              >
+                <Copy className="w-3 h-3" />
+                Copy image
+              </button>
+              <span className="inline-flex items-center gap-1 text-white/70">
+                <ZoomIn className="w-3.5 h-3.5" />
+                {lightboxZoom > 1 ? `${lightboxZoom.toFixed(2).replace(/\.?0+$/, '')}×` : 'Scroll to zoom'}
+              </span>
+              <span className="text-white/55">Esc to close</span>
             </div>
           </div>
+        </div>
+      )}
+
+      {toast && (
+        <div
+          className="pointer-events-none absolute right-4 z-40 px-2.5 py-1 rounded-lg border shadow-md text-[11px] font-medium backdrop-blur-md"
+          style={{
+            bottom: scrolledUp && exitedCode === null ? '54px' : '16px',
+            backgroundColor: theme.chromeBg,
+            borderColor: theme.border,
+            color: theme.text,
+          }}
+        >
+          {toast}
         </div>
       )}
 
