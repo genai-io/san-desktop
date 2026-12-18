@@ -150,7 +150,78 @@ interface StoredKittyImage {
   cols: number;
   rows: number;
   src: string;
+  fullUrl: string;
+  previewUrl?: string;
   sanLogo?: 'light' | 'dark';
+}
+
+interface OverlayNodeRecord {
+  el: HTMLDivElement;
+  imgEl: HTMLImageElement | null;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  innerY: number;
+  fullH: number;
+  visible: boolean;
+}
+
+function base64ToBlobUrl(b64: string, mime = 'image/png'): string {
+  const bin = atob(b64);
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return URL.createObjectURL(new Blob([bytes], { type: mime }));
+}
+
+function revokeKittyImageUrls(entry: StoredKittyImage | undefined) {
+  if (!entry) return;
+  if (entry.fullUrl.startsWith('blob:')) URL.revokeObjectURL(entry.fullUrl);
+  if (entry.previewUrl && entry.previewUrl.startsWith('blob:')) {
+    URL.revokeObjectURL(entry.previewUrl);
+  }
+}
+
+async function buildRetinaPreviewUrl(
+  fullUrl: string,
+  targetCssW: number,
+  targetCssH: number,
+): Promise<string | null> {
+  try {
+    const resp = await fetch(fullUrl);
+    const blob = await resp.blob();
+    const bmp = await createImageBitmap(blob);
+    try {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const maxW = Math.min(1400, Math.max(640, Math.round(targetCssW * dpr)));
+      const maxH = Math.min(1400, Math.max(480, Math.round(targetCssH * dpr)));
+      if (bmp.width <= maxW && bmp.height <= maxH) {
+        return null;
+      }
+      const scale = Math.min(maxW / bmp.width, maxH / bmp.height);
+      const outW = Math.max(1, Math.round(bmp.width * scale));
+      const outH = Math.max(1, Math.round(bmp.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bmp, 0, 0, outW, outH);
+      const outBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png'),
+      );
+      return outBlob ? URL.createObjectURL(outBlob) : null;
+    } finally {
+      bmp.close();
+    }
+  } catch {
+    return null;
+  }
 }
 
 interface GhosttyPaneProps {
@@ -184,7 +255,8 @@ export function GhosttyPane({
 }: GhosttyPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const overlayLayerRef = useRef<HTMLDivElement | null>(null);
-  const overlayNodesRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const overlayNodesRef = useRef<Map<number, OverlayNodeRecord>>(new Map());
+  const overlayLayerSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -198,7 +270,12 @@ export function GhosttyPane({
     h: -1,
     fs: -1,
   });
-  const wheelAccumRef = useRef<{ dy: number; lastAt: number }>({ dy: 0, lastAt: 0 });
+  const wheelAccumRef = useRef<{ dy: number; lastAt: number; rectLeft: number; rectTop: number }>({
+    dy: 0,
+    lastAt: 0,
+    rectLeft: 0,
+    rectTop: 0,
+  });
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const fontSizeRef = useRef(settings.fontSize);
@@ -456,7 +533,9 @@ export function GhosttyPane({
     sendRawBytes(new Uint8Array([0x16]));
   };
 
-  const drawKittyOverlay = () => {
+  const drawKittyOverlay = (
+    preFetchedViewport?: ReturnType<NonNullable<Terminal['wasmTerm']>['getViewport']> | null,
+  ) => {
     if (!activeRef.current) return;
     syncImePosition();
     const term = termRef.current;
@@ -468,25 +547,27 @@ export function GhosttyPane({
 
     if (images.size === 0) {
       if (nodes.size > 0) {
-        for (const el of nodes.values()) el.remove();
+        for (const rec of nodes.values()) rec.el.remove();
         nodes.clear();
       }
       return;
     }
-
-    const termCanvas = term.renderer.getCanvas();
-    const cssW = termCanvas.clientWidth || parseFloat(termCanvas.style.width) || 0;
-    const cssH = termCanvas.clientHeight || parseFloat(termCanvas.style.height) || 0;
-    if (cssW <= 0 || cssH <= 0) return;
-
-    if (layer.style.width !== `${cssW}px`) layer.style.width = `${cssW}px`;
-    if (layer.style.height !== `${cssH}px`) layer.style.height = `${cssH}px`;
 
     const cols = term.cols;
     const rows = term.rows;
     const charW = term.renderer.charWidth;
     const charH = term.renderer.charHeight;
     if (cols <= 0 || rows <= 0 || charW <= 0 || charH <= 0) return;
+
+    const cssW = Math.round(cols * charW);
+    const cssH = Math.round(rows * charH);
+    const prevLayer = overlayLayerSizeRef.current;
+    if (prevLayer.w !== cssW || prevLayer.h !== cssH) {
+      prevLayer.w = cssW;
+      prevLayer.h = cssH;
+      layer.style.width = `${cssW}px`;
+      layer.style.height = `${cssH}px`;
+    }
 
     const viewportY = Math.round(term.getViewportY());
     const sbLen = term.getScrollbackLength();
@@ -519,13 +600,12 @@ export function GhosttyPane({
       }
     };
 
+    const viewportCells = preFetchedViewport ?? term.wasmTerm.getViewport();
     if (viewportY <= 0) {
-      const cells = term.wasmTerm.getViewport();
       for (let r = 0; r < rows; r++) {
-        scanRow(r, cells, r * cols);
+        scanRow(r, viewportCells, r * cols);
       }
     } else {
-      const viewportCells = term.wasmTerm.getViewport();
       for (let r = 0; r < rows; r++) {
         if (r < viewportY) {
           const sbOffset = sbLen - viewportY + r;
@@ -541,11 +621,16 @@ export function GhosttyPane({
       }
     }
 
-    // Remove DOM nodes for images no longer visible on screen.
-    for (const [id, el] of nodes.entries()) {
-      if (!boxes.has(id) || !images.has(id)) {
-        el.remove();
+    // Keep off-screen DOM nodes mounted (hidden) so WebKit keeps decoded GPU textures hot;
+    // only destroy nodes whose image ID was explicitly deleted.
+    for (const [id, rec] of nodes.entries()) {
+      if (!images.has(id)) {
+        rec.el.remove();
         nodes.delete(id);
+      } else if (!boxes.has(id) && rec.visible) {
+        rec.visible = false;
+        rec.el.style.visibility = 'hidden';
+        rec.el.style.pointerEvents = 'none';
       }
     }
 
@@ -561,15 +646,19 @@ export function GhosttyPane({
       const h = Math.round(spanRows * charH);
       const fullRows = entry.rows > 0 ? entry.rows : spanRows;
       const fullH = Math.round(fullRows * charH);
+      const innerY = spanRows < fullRows && box.minRow === 0 ? h - fullH : 0;
 
-      let wrapper = nodes.get(box.id);
-      if (!wrapper) {
-        wrapper = document.createElement('div');
+      let rec = nodes.get(box.id);
+      if (!rec) {
+        const wrapper = document.createElement('div');
         wrapper.style.position = 'absolute';
         wrapper.style.left = '0';
         wrapper.style.top = '0';
         wrapper.style.overflow = 'hidden';
+        wrapper.style.willChange = 'transform';
+        wrapper.style.contain = 'layout paint style';
 
+        let imgEl: HTMLImageElement | null = null;
         if (entry.sanLogo) {
           wrapper.style.pointerEvents = 'none';
           wrapper.appendChild(createSanLogoSVG(entry.sanLogo === 'dark'));
@@ -578,39 +667,70 @@ export function GhosttyPane({
           wrapper.style.cursor = 'zoom-in';
           wrapper.style.borderRadius = '6px';
           wrapper.title = 'Click to view full-resolution image';
-          const imgEl = document.createElement('img');
+          imgEl = document.createElement('img');
           imgEl.src = entry.src;
+          imgEl.decoding = 'async';
           imgEl.draggable = false;
           imgEl.style.width = '100%';
-          imgEl.style.height = '100%';
+          imgEl.style.height = `${fullH}px`;
           imgEl.style.objectFit = 'contain';
           imgEl.style.display = 'block';
           imgEl.style.position = 'absolute';
           imgEl.style.left = '0';
+          imgEl.style.top = '0';
+          imgEl.style.willChange = 'transform';
           wrapper.appendChild(imgEl);
-          const previewSrc = entry.src;
+          const imageId = box.id;
           wrapper.addEventListener('click', (ev) => {
             ev.stopPropagation();
-            setLightboxSrc(previewSrc);
+            const cur = kittyImagesRef.current.get(imageId);
+            if (cur) setLightboxSrc(cur.fullUrl);
           });
         }
         layer.appendChild(wrapper);
-        nodes.set(box.id, wrapper);
+        rec = {
+          el: wrapper,
+          imgEl,
+          x: -1,
+          y: -1,
+          w: -1,
+          h: -1,
+          innerY: Number.NaN,
+          fullH: fullH,
+          visible: true,
+        };
+        nodes.set(box.id, rec);
       }
 
-      wrapper.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-      wrapper.style.width = `${w}px`;
-      wrapper.style.height = `${h}px`;
+      if (!rec.visible) {
+        rec.visible = true;
+        rec.el.style.visibility = 'visible';
+        if (!entry.sanLogo) {
+          rec.el.style.pointerEvents = 'auto';
+        }
+      }
+      if (rec.x !== x || rec.y !== y) {
+        rec.x = x;
+        rec.y = y;
+        rec.el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      }
+      if (rec.w !== w) {
+        rec.w = w;
+        rec.el.style.width = `${w}px`;
+      }
+      if (rec.h !== h) {
+        rec.h = h;
+        rec.el.style.height = `${h}px`;
+      }
 
-      if (!entry.sanLogo) {
-        const imgEl = wrapper.firstElementChild as HTMLImageElement | null;
-        if (imgEl) {
-          imgEl.style.height = `${fullH}px`;
-          if (spanRows < fullRows && box.minRow === 0) {
-            imgEl.style.top = `${h - fullH}px`;
-          } else {
-            imgEl.style.top = '0px';
-          }
+      if (rec.imgEl) {
+        if (rec.fullH !== fullH) {
+          rec.fullH = fullH;
+          rec.imgEl.style.height = `${fullH}px`;
+        }
+        if (rec.innerY !== innerY) {
+          rec.innerY = innerY;
+          rec.imgEl.style.transform = `translate3d(0, ${innerY}px, 0)`;
         }
       }
     }
@@ -627,6 +747,7 @@ export function GhosttyPane({
     let pendingBytes = 0;
     let wsOpenedAt = 0;
     let lastActivityEmit = 0;
+    let detachOverlayWheel: (() => void) | null = null;
 
     const syncScrollIndicator = () => {
       const isUp =
@@ -670,7 +791,6 @@ export function GhosttyPane({
       pendingBytes = 0;
       term.write(batch);
       syncScrollIndicator();
-      scheduleOverlay();
     };
 
     const enqueueWrite = (chunk: Uint8Array) => {
@@ -717,6 +837,7 @@ export function GhosttyPane({
         processMouseMove?: (ev: MouseEvent) => void;
         handleMouseLeave?: () => void;
         handleClick?: (ev: MouseEvent) => void;
+        handleWheel?: (ev: WheelEvent) => void;
         currentHoveredLink?: unknown;
         linkDetector?: { getLinkAt: (col: number, row: number) => Promise<{ text?: string } | undefined> };
       };
@@ -755,6 +876,17 @@ export function GhosttyPane({
       termAny.handleClick = customHandleClick;
       containerRef.current.addEventListener('click', customHandleClick);
 
+      // Forward wheel events that hit interactive Kitty image overlays back to ghostty-web
+      // so scrolling never stalls when the cursor passes over an inline image.
+      const overlayEl = overlayLayerRef.current;
+      if (overlayEl && typeof termAny.handleWheel === 'function') {
+        const forwardOverlayWheel = (ev: WheelEvent) => {
+          termAny.handleWheel?.(ev);
+        };
+        overlayEl.addEventListener('wheel', forwardOverlayWheel, { passive: false });
+        detachOverlayWheel = () => overlayEl.removeEventListener('wheel', forwardOverlayWheel);
+      }
+
       // Smooth 1:1 trackpad & wheel scrolling for fullscreen TUI apps with SGR mouse tracking.
       term.attachCustomWheelEventHandler((ev: WheelEvent) => {
         if (!term || !term.wasmTerm || !term.renderer) return false;
@@ -774,6 +906,9 @@ export function GhosttyPane({
         const acc = wheelAccumRef.current;
         if (now - acc.lastAt > 160 || Math.sign(dy) !== Math.sign(acc.dy)) {
           acc.dy = 0;
+          const rect = term.renderer.getCanvas().getBoundingClientRect();
+          acc.rectLeft = rect.left;
+          acc.rectTop = rect.top;
         }
         acc.lastAt = now;
         acc.dy += dy;
@@ -787,14 +922,13 @@ export function GhosttyPane({
         const down = steps > 0;
 
         if (mouseTracked) {
-          const rect = term.renderer.getCanvas().getBoundingClientRect();
           const col = Math.max(
             1,
-            Math.min(term.cols, Math.floor((ev.clientX - rect.left) / term.renderer.charWidth) + 1),
+            Math.min(term.cols, Math.floor((ev.clientX - acc.rectLeft) / term.renderer.charWidth) + 1),
           );
           const row = Math.max(
             1,
-            Math.min(term.rows, Math.floor((ev.clientY - rect.top) / term.renderer.charHeight) + 1),
+            Math.min(term.rows, Math.floor((ev.clientY - acc.rectTop) / term.renderer.charHeight) + 1),
           );
           const btn = down ? 65 : 64;
           const seq = `\x1b[<${btn};${col};${row}M`;
@@ -819,16 +953,102 @@ export function GhosttyPane({
       }
       term.focus = () => focusTerminal();
 
-      // Suppress tofu-box drawing for U+10EEEE Kitty placeholders and draw
-      // box-drawing / block-element glyphs (─ │ ╭ ╮ ╰ ╯ █ ░ ...) as seamless
-      // pixel-aligned vector geometry so horizontal rules never split into dashes.
+      // Performance & craft hooks on ghostty-web's Canvas renderer:
+      // 1. Cache wasmTerm.getViewport() once per render() frame so ghostty-web's per-row
+      //    getLine(t) loop does 1 WASM copy instead of O(rows^2) copies + clones per frame.
+      // 2. Skip empty space cells in renderCellText (cuts ~75% of ctx.font/fillText calls).
+      // 3. Suppress U+10EEEE tofu boxes and render box-drawing/block glyphs as crisp vectors.
+      // 4. Sync Kitty image overlays synchronously in the same frame as terminal text.
       const renderer = term.renderer as unknown as GhosttyRendererLike & {
-        renderCellText?: (cell: BoxCell, col: number, row: number) => void;
+        hoveredHyperlinkId?: number;
+        render?: (
+          buffer: unknown,
+          forceAll?: boolean,
+          viewportY?: number,
+          termObj?: unknown,
+          scrollbarOpacity?: number,
+        ) => void;
+        renderCellText?: (
+          cell: BoxCell & { grapheme_len?: number; hyperlink_id?: number },
+          col: number,
+          row: number,
+        ) => void;
       };
+
+      type ViewportCells = ReturnType<NonNullable<Terminal['wasmTerm']>['getViewport']>;
+      type ViewportCell = ViewportCells[number];
+      const wasmTermAny = term.wasmTerm;
+      if (
+        renderer &&
+        typeof renderer.render === 'function' &&
+        wasmTermAny &&
+        typeof wasmTermAny.getLine === 'function'
+      ) {
+        const origRender = renderer.render.bind(renderer);
+        const origGetLine = wasmTermAny.getLine.bind(wasmTermAny);
+        let inFrame = false;
+        let frameViewport: ViewportCells | null = null;
+        let frameCols = 0;
+        let frameRows = 0;
+        let rowViews: ViewportCell[][] = [];
+
+        wasmTermAny.getLine = (row: number) => {
+          if (!inFrame) {
+            return origGetLine(row);
+          }
+          if (row < 0 || row >= frameRows) return null;
+          if (!frameViewport) {
+            wasmTermAny.update();
+            frameViewport = wasmTermAny.getViewport();
+          }
+          let view = rowViews[row];
+          if (!view || view.length !== frameCols) {
+            view = new Array<ViewportCell>(frameCols);
+            rowViews[row] = view;
+          }
+          const base = row * frameCols;
+          for (let c = 0; c < frameCols; c++) {
+            view[c] = frameViewport[base + c];
+          }
+          return view;
+        };
+
+        renderer.render = (buffer, forceAll, viewportY, termObj, scrollbarOpacity) => {
+          if (buffer === wasmTermAny) {
+            const dims = wasmTermAny.getDimensions();
+            frameCols = dims.cols;
+            frameRows = dims.rows;
+            frameViewport = null;
+            inFrame = true;
+            try {
+              origRender(buffer, forceAll, viewportY, termObj, scrollbarOpacity);
+            } finally {
+              inFrame = false;
+              const captured = frameViewport;
+              frameViewport = null;
+              if (captured && kittyImagesRef.current.size > 0 && activeRef.current) {
+                drawKittyOverlay(captured);
+              }
+            }
+          } else {
+            origRender(buffer, forceAll, viewportY, termObj, scrollbarOpacity);
+          }
+        };
+      }
+
       if (renderer && typeof renderer.renderCellText === 'function') {
         const origRenderCellText = renderer.renderCellText.bind(renderer);
         renderer.renderCellText = (cell, col, row) => {
-          if (cell.codepoint === KITTY_PLACEHOLDER) return;
+          const cp = cell.codepoint;
+          if (cp === KITTY_PLACEHOLDER) return;
+          if (
+            (cp === 0 || cp === 32) &&
+            !cell.grapheme_len &&
+            (cell.flags & 12) === 0 &&
+            !(cell.hyperlink_id && cell.hyperlink_id === renderer.hoveredHyperlinkId)
+          ) {
+            return;
+          }
           if (renderBoxOrBlockCell(renderer, cell, col, row)) return;
           origRenderCellText(cell, col, row);
         };
@@ -916,29 +1136,60 @@ export function GhosttyPane({
                   : msg.data.length === 12028 && msg.data.startsWith(SAN_DARK_LOGO_PREFIX)
                     ? 'dark'
                     : undefined;
+              const prevEntry = kittyImagesRef.current.get(msg.id);
+              if (prevEntry) {
+                revokeKittyImageUrls(prevEntry);
+              }
               const existingNode = overlayNodesRef.current.get(msg.id);
               if (existingNode) {
-                existingNode.remove();
+                existingNode.el.remove();
                 overlayNodesRef.current.delete(msg.id);
               }
-              kittyImagesRef.current.set(msg.id, {
+              const fullUrl = sanLogo ? '' : base64ToBlobUrl(msg.data, 'image/png');
+              const entry: StoredKittyImage = {
                 id: msg.id,
                 cols: msg.cols ?? 0,
                 rows: msg.rows ?? 0,
-                src: `data:image/png;base64,${msg.data}`,
+                src: fullUrl,
+                fullUrl,
                 sanLogo,
-              });
+              };
+              kittyImagesRef.current.set(msg.id, entry);
               scheduleOverlay();
+
+              if (!sanLogo && fullUrl) {
+                const imgId = msg.id;
+                const estW = Math.max(320, (msg.cols ?? 48) * (term.renderer?.charWidth || 9));
+                const estH = Math.max(240, (msg.rows ?? 20) * (term.renderer?.charHeight || 19));
+                void buildRetinaPreviewUrl(fullUrl, estW, estH).then((previewUrl) => {
+                  if (!previewUrl) return;
+                  const cur = kittyImagesRef.current.get(imgId);
+                  if (disposed || cur !== entry) {
+                    URL.revokeObjectURL(previewUrl);
+                    return;
+                  }
+                  cur.previewUrl = previewUrl;
+                  cur.src = previewUrl;
+                  const rec = overlayNodesRef.current.get(imgId);
+                  if (rec?.imgEl) {
+                    rec.imgEl.src = previewUrl;
+                  }
+                });
+              }
             } else if (msg.type === 'kitty_delete') {
               if (!msg.id) {
+                for (const entry of kittyImagesRef.current.values()) {
+                  revokeKittyImageUrls(entry);
+                }
                 kittyImagesRef.current.clear();
-                for (const el of overlayNodesRef.current.values()) el.remove();
+                for (const rec of overlayNodesRef.current.values()) rec.el.remove();
                 overlayNodesRef.current.clear();
               } else {
+                revokeKittyImageUrls(kittyImagesRef.current.get(msg.id));
                 kittyImagesRef.current.delete(msg.id);
-                const el = overlayNodesRef.current.get(msg.id);
-                if (el) {
-                  el.remove();
+                const rec = overlayNodesRef.current.get(msg.id);
+                if (rec) {
+                  rec.el.remove();
                   overlayNodesRef.current.delete(msg.id);
                 }
               }
@@ -963,13 +1214,17 @@ export function GhosttyPane({
       disposed = true;
       if (overlayRaf) cancelAnimationFrame(overlayRaf);
       if (writeRaf) cancelAnimationFrame(writeRaf);
+      detachOverlayWheel?.();
       pendingChunks = [];
       pendingBytes = 0;
       ws?.close();
       fitAddon?.dispose();
       term?.dispose();
+      for (const entry of kittyImagesRef.current.values()) {
+        revokeKittyImageUrls(entry);
+      }
       kittyImagesRef.current.clear();
-      for (const el of overlayNodesRef.current.values()) el.remove();
+      for (const rec of overlayNodesRef.current.values()) rec.el.remove();
       overlayNodesRef.current.clear();
       wsRef.current = null;
       fitRef.current = null;

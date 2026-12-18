@@ -330,7 +330,7 @@ func (s *session) respondToTerminalQueries(pt gopty.Pty, chunk []byte) {
 }
 
 func (s *session) readLoop(pt gopty.Pty) {
-	buf := make([]byte, 16*1024)
+	buf := make([]byte, 64*1024)
 	for {
 		n, err := pt.Read(buf)
 		if n > 0 {
@@ -413,7 +413,7 @@ func (s *session) processAndBroadcast(chunk []byte) {
 	}
 	bell, notify := s.attention.Feed(clean)
 	s.history = append(s.history, clean...)
-	if len(s.history) > maxHistoryBytes {
+	if len(s.history) > maxHistoryBytes*2 {
 		s.history = append([]byte(nil), s.history[len(s.history)-maxHistoryBytes:]...)
 	}
 	for sub := range s.subs {

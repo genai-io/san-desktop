@@ -37,6 +37,10 @@ type kittyAction struct {
 // output while preserving all surrounding terminal bytes (including U+10EEEE
 // placeholder grids) and emitting decoded image upload/delete actions.
 func (p *kittyStreamParser) Feed(input []byte) ([]byte, []kittyAction) {
+	if !p.inAPC && len(p.tail) == 0 && bytes.IndexByte(input, 0x1b) < 0 {
+		return input, nil
+	}
+
 	data := input
 	if len(p.tail) > 0 {
 		data = append(append([]byte(nil), p.tail...), input...)
@@ -44,6 +48,7 @@ func (p *kittyStreamParser) Feed(input []byte) ([]byte, []kittyAction) {
 	}
 
 	var out bytes.Buffer
+	out.Grow(len(data))
 	var actions []kittyAction
 
 	i := 0
