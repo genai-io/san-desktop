@@ -9,6 +9,14 @@ Open a window, start a thought — no terminal setup, no visual noise.
 
 ## Download
 
+### macOS (Homebrew — recommended)
+
+```bash
+brew install --cask genai-io/san/san-desktop
+```
+
+### Direct Installers
+
 Each release bundles the matching `san` runtime — download, open, and go:
 
 | Platform | Installer | How to open |
@@ -17,7 +25,7 @@ Each release bundles the matching `san` runtime — download, open, and go:
 | **Windows (x64)** | [`San-windows-amd64.exe`](https://github.com/genai-io/san-desktop/releases/latest/download/San-windows-amd64.exe) | Double-click to run |
 | **Linux (x64)** | [`San-linux-amd64.tar.gz`](https://github.com/genai-io/san-desktop/releases/latest/download/San-linux-amd64.tar.gz) | Extract and run `./san-app` |
 
-> **macOS**: Builds are unsigned. On first launch, run `xattr -cr /Applications/San.app` (or right-click → Open).
+> **macOS direct DMG**: Unsigned build — install via Homebrew above to avoid Gatekeeper warnings, or run `xattr -cr /Applications/San.app` once.
 
 ## Craft
 
