@@ -1038,6 +1038,19 @@ export function GhosttyPane({
 
       if (renderer && typeof renderer.renderCellText === 'function') {
         const origRenderCellText = renderer.renderCellText.bind(renderer);
+        const contrastCell: BoxCell & { grapheme_len?: number; hyperlink_id?: number } = {
+          codepoint: 0,
+          width: 1,
+          flags: 0,
+          fg_r: 148,
+          fg_g: 163,
+          fg_b: 184,
+          bg_r: 0,
+          bg_g: 0,
+          bg_b: 0,
+          grapheme_len: 0,
+          hyperlink_id: 0,
+        };
         renderer.renderCellText = (cell, col, row) => {
           const cp = cell.codepoint;
           if (cp === KITTY_PLACEHOLDER) return;
@@ -1050,6 +1063,27 @@ export function GhosttyPane({
             return;
           }
           if (renderBoxOrBlockCell(renderer, cell, col, row)) return;
+          // Enforce a readable contrast floor on light themes for near-white
+          // foreground glyphs on default canvas (e.g. san's #F4F4F5 breathing dot).
+          if (
+            themeRef.current.kind === 'light' &&
+            (cell.flags & 16) === 0 &&
+            cell.bg_r === 0 &&
+            cell.bg_g === 0 &&
+            cell.bg_b === 0 &&
+            0.2126 * cell.fg_r + 0.7152 * cell.fg_g + 0.0722 * cell.fg_b > 224
+          ) {
+            contrastCell.codepoint = cell.codepoint;
+            contrastCell.width = cell.width;
+            contrastCell.flags = cell.flags;
+            contrastCell.bg_r = 0;
+            contrastCell.bg_g = 0;
+            contrastCell.bg_b = 0;
+            contrastCell.grapheme_len = cell.grapheme_len;
+            contrastCell.hyperlink_id = cell.hyperlink_id;
+            origRenderCellText(contrastCell, col, row);
+            return;
+          }
           origRenderCellText(cell, col, row);
         };
       }
