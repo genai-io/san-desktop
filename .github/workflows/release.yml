@@ -38,6 +38,8 @@ jobs:
       - name: Resolve target genai-io/san release tag
         id: resolve
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           REQUESTED_SAN="${{ inputs.san_version }}"
           RELEASE_TAG="${{ inputs.release_tag }}"
@@ -50,13 +52,13 @@ jobs:
             SAN_TAG="$REQUESTED_SAN"
           elif [ -n "$RELEASE_TAG" ]; then
             # If san-desktop tag matches a genai-io/san release tag (e.g. v1.26.0), pin to it.
-            if curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/genai-io/san/releases/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            if curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/genai-io/san/releases/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
               SAN_TAG="$RELEASE_TAG"
             fi
           fi
 
           if [ -z "$SAN_TAG" ]; then
-            SAN_TAG=$(curl -fsSL -H "Accept: application/vnd.github+json" https://api.github.com/repos/genai-io/san/releases/latest \
+            SAN_TAG=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" https://api.github.com/repos/genai-io/san/releases/latest \
               | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write(d.tag_name || '');")
           fi
 
@@ -112,6 +114,7 @@ jobs:
         shell: bash
         env:
           SAN_TAG: ${{ needs.resolve-version.outputs.san_tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p internal/runtime/embedded
           if [ -n "$SAN_TAG" ]; then
@@ -119,7 +122,7 @@ jobs:
           else
             API_URL="https://api.github.com/repos/genai-io/san/releases/latest"
           fi
-          RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" "$API_URL")
+          RELEASE_JSON=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "$API_URL")
           ASSET_URL=$(echo "$RELEASE_JSON" | node -e "
             const fs = require('fs');
             const data = JSON.parse(fs.readFileSync(0, 'utf8'));
