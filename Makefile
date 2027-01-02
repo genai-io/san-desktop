@@ -37,6 +37,14 @@ bundle-mac: build
 		echo "Note: local san not found; app will auto-download san on first launch"; \
 	fi
 	@cp build/Info.plist dist/$(APP_NAME).app/Contents/Info.plist
+	@ver="$$(echo "$(APP_VERSION)" | sed -E 's/^v//; s/[^0-9.].*//')"; \
+	if [ -n "$$ver" ]; then \
+		plutil -replace CFBundleShortVersionString -string "$$ver" dist/$(APP_NAME).app/Contents/Info.plist; \
+		plutil -replace CFBundleVersion -string "$$ver" dist/$(APP_NAME).app/Contents/Info.plist; \
+	fi
+	@if command -v codesign >/dev/null 2>&1; then \
+		codesign --deep --force --entitlements build/entitlements.plist --sign - dist/$(APP_NAME).app; \
+	fi
 	@echo "Built dist/$(APP_NAME).app"
 
 dmg-mac: bundle-mac

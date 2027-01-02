@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -7,6 +8,7 @@ import {
   FolderPlus,
   History,
   ImagePlus,
+  LayoutGrid,
   Moon,
   MoreHorizontal,
   PanelLeftClose,
@@ -245,7 +247,7 @@ export function App() {
         let label = opts.title?.trim() || '';
         let resumeId = opts.resumeId;
         let baselineIds: Set<string> | null = null;
-        if (workDir && mode !== 'shell') {
+        if (workDir && mode !== 'shell' && mode !== 'desk') {
           const recent = await api
             .recentSanSessions(workDir)
             .then((r) => r.sessions)
@@ -260,6 +262,8 @@ export function App() {
         if (!label) {
           if (mode === 'shell') {
             label = 'Shell';
+          } else if (mode === 'desk') {
+            label = 'Desk';
           } else if (mode === 'resume' && !resumeId) {
             label = 'History';
           } else {
@@ -412,6 +416,18 @@ export function App() {
     }
   }, [activeSession]);
 
+  const handleOpenInspector = useCallback(async (dirPath?: string) => {
+    const target = dirPath ?? activeSession?.workDir ?? projects[0]?.path;
+    if (!target) return;
+    setOpenMenu(null);
+    setErrorBanner(null);
+    try {
+      await api.openInspector(target);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to open SAN Inspector');
+    }
+  }, [activeSession?.workDir, projects]);
+
   const handleToggleLightDark = useCallback(() => {
     const nextTheme = theme.kind === 'light' ? 'obsidian' : 'bright-white';
     void updateSettings({ theme: nextTheme });
@@ -478,12 +494,12 @@ export function App() {
             const claimedResumeIds = new Set<string>();
             for (const spec of savedList) {
               const dir = spec.workDir || cfg.workspaces[0]?.path || '';
-              if (spec.mode === 'shell') {
+              if (spec.mode === 'shell' || spec.mode === 'desk') {
                 try {
                   const created = await api.createSession({
-                    title: spec.title || 'Shell',
+                    title: spec.title || (spec.mode === 'desk' ? 'Desk' : 'Shell'),
                     workDir: dir || undefined,
-                    mode: 'shell',
+                    mode: spec.mode,
                   });
                   sessionReadyAtRef.current[created.id] = performance.now() + 3500;
                   restored.push(created);
@@ -616,7 +632,7 @@ export function App() {
 
   // Auto-sync real conversation title & resumeId once user sends first message in an auto-named session
   useEffect(() => {
-    if (!ready || !activeSession || activeSession.mode === 'shell') return;
+    if (!ready || !activeSession || activeSession.mode === 'shell' || activeSession.mode === 'desk') return;
     if (manualRenamedRef.current.has(activeSession.id)) return;
     if (!isGenericSessionTitle(activeSession.title)) return;
 
@@ -710,6 +726,9 @@ export function App() {
       if (key === 't') {
         e.preventDefault();
         void createSession({ mode: 'san' });
+      } else if (key === 'd' && e.shiftKey) {
+        e.preventDefault();
+        void createSession({ mode: 'desk' });
       } else if (key === 'w' && activeId) {
         e.preventDefault();
         void closeSession(activeId);
@@ -873,7 +892,7 @@ export function App() {
                             return;
                           }
                           const rect = e.currentTarget.getBoundingClientRect();
-                          const menuH = 148;
+                          const menuH = 224;
                           const top =
                             rect.bottom + 6 + menuH > window.innerHeight
                               ? Math.max(8, rect.top - menuH - 6)
@@ -1150,6 +1169,16 @@ export function App() {
 
             <button
               type="button"
+              onClick={() => void createSession({ mode: 'desk' })}
+              className={`p-1.5 rounded-lg cursor-pointer transition-colors ${hoverBg}`}
+              style={{ color: theme.textMuted }}
+              title={`Open Session Desk (${isMac ? '⌘⇧D' : 'Ctrl+⇧D'})`}
+            >
+              <LayoutGrid className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => void createSession({ mode: 'san' })}
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${hoverBg}`}
               style={{ borderColor: theme.border, color: theme.text }}
@@ -1269,6 +1298,22 @@ export function App() {
           >
             <History className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
             <span>Resume history…</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void createSession({ workDir: openMenu.path, mode: 'desk' })}
+            className={`w-full flex items-center gap-2 px-3 py-1.5 text-left cursor-pointer ${hoverBg}`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
+            <span>Open Session Desk</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleOpenInspector(openMenu.path)}
+            className={`w-full flex items-center gap-2 px-3 py-1.5 text-left cursor-pointer ${hoverBg}`}
+          >
+            <Activity className="w-3.5 h-3.5" style={{ color: theme.textMuted }} />
+            <span>Open Inspector</span>
           </button>
           <button
             type="button"

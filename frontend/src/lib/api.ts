@@ -14,6 +14,7 @@ export interface SanStatus {
   buildInfo: string;
   os: string;
   arch: string;
+  voiceBackend?: string;
 }
 
 export interface Workspace {
@@ -56,7 +57,7 @@ export interface Settings {
   activeSessionIndex?: number;
 }
 
-export type SessionMode = 'san' | 'continue' | 'resume' | 'shell';
+export type SessionMode = 'san' | 'continue' | 'resume' | 'desk' | 'shell';
 
 export interface SessionInfo {
   id: string;
@@ -182,6 +183,13 @@ class ApiClient {
 
   recentSanSessions(cwd: string): Promise<{ sessions: SanSessionSummary[] }> {
     return this.request(`/api/san/sessions?cwd=${encodeURIComponent(cwd)}`);
+  }
+
+  openInspector(workDir: string): Promise<{ url: string }> {
+    return this.request('/api/san/inspector', {
+      method: 'POST',
+      body: JSON.stringify({ workDir }),
+    });
   }
 
   pickDirectory(defaultDir?: string): Promise<{ cancelled: boolean; path: string; settings?: Settings }> {

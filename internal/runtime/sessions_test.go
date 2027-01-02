@@ -18,7 +18,7 @@ func TestRecentSanSessionsReadsAndSortsCache(t *testing.T) {
 	if r, err := filepath.EvalSymlinks(workDir); err == nil {
 		resolvedWorkDir = r
 	}
-	cacheDir := filepath.Join(home, ".san", "projects", deriveSanProjectID(resolvedWorkDir), "cache")
+	cacheDir := filepath.Join(home, ".san", "projects", deriveSanProjectID("directory", resolvedWorkDir), "cache")
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		t.Fatalf("mkdir cacheDir: %v", err)
 	}
@@ -44,5 +44,46 @@ func TestRecentSanSessionsReadsAndSortsCache(t *testing.T) {
 	}
 	if got[1].ID != "s1" || got[1].Title != "Older thread" {
 		t.Fatalf("expected s1 second, got %+v", got[1])
+	}
+}
+
+func TestRecentSanSessionsResolvesLinkedGitWorktree(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	mainRepo := filepath.Join(home, "workspace", "san")
+	wtGitDir := filepath.Join(mainRepo, ".git", "worktrees", "feat-voice")
+	wtDir := filepath.Join(home, "workspace", "wt", "feat-voice")
+	for _, d := range []string{wtGitDir, wtDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte("../..\n"), 0o644); err != nil {
+		t.Fatalf("write commondir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: "+wtGitDir+"\n"), 0o644); err != nil {
+		t.Fatalf("write .git: %v", err)
+	}
+
+	resolvedMain := mainRepo
+	if r, err := filepath.EvalSymlinks(mainRepo); err == nil {
+		resolvedMain = r
+	}
+	cacheDir := filepath.Join(home, ".san", "projects", deriveSanProjectID("git", filepath.Join(resolvedMain, ".git")), "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatalf("mkdir cacheDir: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(cacheDir, "s9.json"),
+		[]byte(`{"version":4,"overview":{"session":"s9","title":"Worktree thread","messages":2,"last_active":500}}`),
+		0o644,
+	); err != nil {
+		t.Fatalf("write cache: %v", err)
+	}
+
+	got := RecentSanSessions(wtDir, 5)
+	if len(got) != 1 || got[0].ID != "s9" || got[0].Title != "Worktree thread" {
+		t.Fatalf("expected worktree to resolve main repo session s9, got %+v", got)
 	}
 }

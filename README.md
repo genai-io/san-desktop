@@ -36,8 +36,9 @@ Each release bundles the matching `san` runtime — download, open, and go:
 ## Craft
 
 - **Native speed, crisp lines** — Ghostty terminal engine with pixel-sharp box drawing, bundled monospace fonts, and inline image previews.
-- **Calm multitasking** — Organize sessions by project, rename inline, and resume right where you left off.
-- **Light, dark, or follow your day** — Bright White by default, with Auto system theme and curated dark palettes synced straight to SAN.
+- **Calm multitasking & Session Desk** — Organize sessions by project, rename inline, launch **Session Desk** (`⌘⇧D` / `Ctrl+⇧D`) to orchestrate multiple sessions, and inspect event traces with **SAN Inspector**.
+- **Voice-ready** — Built-in macOS microphone entitlement and automatic `sox` / `ffmpeg` PATH discovery for SAN's `/voice` push-to-talk and real-time voice modes.
+- **Warm Paper & curated palettes** — Bright White, Warm Paper, Auto system theme, and dark palettes synced straight to SAN.
 - **Always in sync** — Releases track [`genai-io/san`](https://github.com/genai-io/san) automatically, with one-click runtime updates inside the app.
 
 ## Shortcuts
@@ -45,6 +46,7 @@ Each release bundles the matching `san` runtime — download, open, and go:
 | Shortcut | Action |
 | :--- | :--- |
 | `⌘T` / `Ctrl+T` | New session |
+| `⌘⇧D` / `Ctrl+⇧D` | Open Session Desk |
 | `⌘W` / `Ctrl+W` | Close session |
 | `⌘B` / `Ctrl+B` | Toggle sidebar |
 | `⌘F` / `Ctrl+⇧F` | Find in terminal |

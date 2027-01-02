@@ -15,6 +15,9 @@ func TestIsNewerVersion(t *testing.T) {
 		{"v1.26.0", "dev", false},
 		{"v1.26.0", "v1.26.0-desktop.1", false},
 		{"v1.26.1", "v1.26.0-desktop.1", true},
+		{"v1.27.1.1", "v1.27.1", true},
+		{"v1.27.1", "v1.27.1.1", false},
+		{"v1.27.2", "v1.27.1.1", true},
 	}
 	for _, tc := range cases {
 		if got := isNewerVersion(tc.latest, tc.current); got != tc.want {

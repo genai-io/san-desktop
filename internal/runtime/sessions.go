@@ -88,17 +88,56 @@ func RecentSanSessions(cwd string, limit int) []SanSessionSummary {
 
 func candidateSanCacheDirs(home, absPath string) []string {
 	projectsRoot := filepath.Join(home, ".san", "projects")
-	candidates := []string{
-		filepath.Join(projectsRoot, deriveSanProjectID(absPath), "cache"),
+	candidates := []string{}
+	seen := map[string]bool{}
+	add := func(kind, key string) {
+		dir := filepath.Join(projectsRoot, deriveSanProjectID(kind, key), "cache")
+		if !seen[dir] {
+			seen[dir] = true
+			candidates = append(candidates, dir)
+		}
 	}
-	// If inside a git repository, also check the enclosing git root's project store.
+
+	if gitRoot, gitKey := resolveGitProjectRoot(absPath); gitRoot != "" {
+		add("git", gitKey)
+	}
+	add("directory", absPath)
+	return candidates
+}
+
+func resolveGitProjectRoot(absPath string) (root string, key string) {
 	dir := absPath
 	for {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			if dir != absPath {
-				candidates = append(candidates, filepath.Join(projectsRoot, deriveSanProjectID(dir), "cache"))
+		dotGit := filepath.Join(dir, ".git")
+		info, err := os.Stat(dotGit)
+		if err == nil {
+			if info.IsDir() {
+				return dir, dotGit
 			}
-			break
+			// Linked worktree: .git is a file containing "gitdir: <path>"
+			if raw, rerr := os.ReadFile(dotGit); rerr == nil {
+				line := strings.TrimSpace(string(raw))
+				if target, ok := strings.CutPrefix(line, "gitdir:"); ok {
+					gitDir := strings.TrimSpace(target)
+					if !filepath.IsAbs(gitDir) {
+						gitDir = filepath.Join(dir, gitDir)
+					}
+					gitDir = filepath.Clean(gitDir)
+					if commonRaw, cerr := os.ReadFile(filepath.Join(gitDir, "commondir")); cerr == nil {
+						common := strings.TrimSpace(string(commonRaw))
+						if !filepath.IsAbs(common) {
+							common = filepath.Join(gitDir, common)
+						}
+						common = filepath.Clean(common)
+						if resolved, serr := filepath.EvalSymlinks(common); serr == nil {
+							common = resolved
+						}
+						return filepath.Dir(common), common
+					}
+					return dir, gitDir
+				}
+			}
+			return dir, dotGit
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -106,12 +145,16 @@ func candidateSanCacheDirs(home, absPath string) []string {
 		}
 		dir = parent
 	}
-	return candidates
+	return "", ""
 }
 
-func deriveSanProjectID(absPath string) string {
+func deriveSanProjectID(kind, key string) string {
 	const maxBytes = 200
-	trimmed := strings.TrimLeft(absPath, `/\`)
+	p := key
+	if kind == "git" && filepath.Base(p) == ".git" {
+		p = filepath.Dir(p)
+	}
+	trimmed := strings.TrimLeft(p, `/\`)
 	encoded := strings.NewReplacer(
 		"/", "-",
 		`\`, "-",
@@ -128,10 +171,13 @@ func deriveSanProjectID(absPath string) string {
 	}
 	id := "--" + encoded + "--"
 	if len(id) > maxBytes {
-		sum := sha256.Sum256([]byte("directory\x00" + absPath))
+		sum := sha256.Sum256([]byte(kind + "\x00" + key))
 		suffix := "-" + hex.EncodeToString(sum[:6]) + "--"
 		prefix := id[:maxBytes-len(suffix)]
 		prefix = strings.TrimRight(prefix, "-")
+		if !strings.HasPrefix(prefix, "--") {
+			prefix = "--" + strings.TrimLeft(prefix, "-")
+		}
 		id = prefix + suffix
 	}
 	return id

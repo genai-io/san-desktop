@@ -66,6 +66,37 @@ func TestShellSessionLifecycle(t *testing.T) {
 	}
 }
 
+func TestBuildCommandDeskMode(t *testing.T) {
+	mgr := NewManager(runtime.NewResolver())
+	fakeBin := filepath.Join(t.TempDir(), "san")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write fake san: %v", err)
+	}
+
+	bin, args, err := mgr.buildCommand(CreateOptions{
+		Mode:       "desk",
+		CustomPath: fakeBin,
+	})
+	if err != nil {
+		t.Fatalf("buildCommand desk: %v", err)
+	}
+	if bin != fakeBin || len(args) != 1 || args[0] != "desk" {
+		t.Fatalf("unexpected desk command: bin=%q args=%v", bin, args)
+	}
+
+	_, contArgs, err := mgr.buildCommand(CreateOptions{
+		Mode:       "desk",
+		Continue:   true,
+		CustomPath: fakeBin,
+	})
+	if err != nil {
+		t.Fatalf("buildCommand desk continue: %v", err)
+	}
+	if len(contArgs) != 2 || contArgs[0] != "desk" || contArgs[1] != "--continue" {
+		t.Fatalf("unexpected desk continue args: %v", contArgs)
+	}
+}
+
 func TestSanRealInputAndKittyLogo(t *testing.T) {
 	sanBin, err := filepath.Abs(filepath.Join("..", "..", "bin", "san"))
 	if err != nil {

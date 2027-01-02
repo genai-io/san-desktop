@@ -172,6 +172,11 @@ jobs:
           mkdir -p dist/San.app/Contents/MacOS dist/San.app/Contents/Resources
           go build $EMBED_TAG -ldflags="-s -w -X main.AppVersion=${APP_VERSION}" -o dist/San.app/Contents/MacOS/san-app .
           cp build/Info.plist dist/San.app/Contents/Info.plist
+          BUNDLE_VER="${APP_VERSION#v}"
+          if [[ "$BUNDLE_VER" =~ ^[0-9]+(\.[0-9]+)+ ]]; then
+            plutil -replace CFBundleShortVersionString -string "${BASH_REMATCH[0]}" dist/San.app/Contents/Info.plist
+            plutil -replace CFBundleVersion -string "${BASH_REMATCH[0]}" dist/San.app/Contents/Info.plist
+          fi
           cp build/San.icns dist/San.app/Contents/Resources/San.icns
 
           if [ -n "$APPLE_CERTIFICATE_P12" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
@@ -184,7 +189,9 @@ jobs:
             security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
             security list-keychain -d user -s "$KEYCHAIN_PATH"
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            codesign --deep --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" dist/San.app
+            codesign --deep --force --options runtime --timestamp --entitlements build/entitlements.plist --sign "$APPLE_SIGNING_IDENTITY" dist/San.app
+          else
+            codesign --deep --force --entitlements build/entitlements.plist --sign - dist/San.app
           fi
 
           ditto -c -k --sequesterRsrc --keepParent dist/San.app dist/San-darwin-${{ matrix.arch }}.zip
@@ -260,4 +267,37 @@ jobs:
               --title "San Desktop ${RELEASE_TAG}" \
               --notes "$NOTES" \
               --generate-notes
+          fi
+
+      - name: Sync Scoop manifest
+        env:
+          RELEASE_TAG: ${{ needs.resolve-version.outputs.release_tag }}
+        run: |
+          WIN_SHA=$(awk '/San-windows-amd64\.exe$/ {print $1}' release-assets/SHA256SUMS.txt)
+          if [ -z "$WIN_SHA" ]; then
+            echo "Windows SHA256 not found; skipping Scoop manifest sync."
+            exit 0
+          fi
+          git fetch origin main
+          git checkout main
+          WIN_SHA="$WIN_SHA" RELEASE_TAG="$RELEASE_TAG" node -e '
+            const fs = require("fs");
+            const path = "scoop/san-desktop.json";
+            const manifest = JSON.parse(fs.readFileSync(path, "utf8"));
+            const tag = process.env.RELEASE_TAG;
+            const ver = tag.replace(/^v/, "");
+            manifest.version = ver;
+            manifest.architecture["64bit"].url =
+              `https://github.com/genai-io/san-desktop/releases/download/${tag}/San-windows-amd64.exe#/San.exe`;
+            manifest.architecture["64bit"].hash = process.env.WIN_SHA;
+            fs.writeFileSync(path, JSON.stringify(manifest, null, 2) + "\n");
+          '
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scoop/san-desktop.json
+          if git diff --cached --quiet; then
+            echo "Scoop manifest already up to date."
+          else
+            git commit -m "chore: sync Scoop manifest to ${RELEASE_TAG}"
+            git push origin main
           fi

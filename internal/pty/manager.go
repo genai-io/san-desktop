@@ -23,13 +23,14 @@ const maxHistoryBytes = 256 * 1024
 type CreateOptions struct {
 	Title       string `json:"title"`
 	WorkDir     string `json:"workDir"`
-	Mode        string `json:"mode"` // "san" | "continue" | "resume" | "shell"
+	Mode        string `json:"mode"` // "san" | "continue" | "resume" | "desk" | "shell"
 	ResumeID    string `json:"resumeId,omitempty"`
 	Persona     string `json:"persona"`
 	Cols        int    `json:"cols"`
 	Rows        int    `json:"rows"`
 	CustomPath  string `json:"-"`
 	DefaultYolo bool   `json:"-"`
+	Continue    bool   `json:"-"`
 }
 
 type SessionInfo struct {
@@ -193,6 +194,8 @@ func (m *Manager) Create(opts CreateOptions) (SessionInfo, error) {
 		}
 		if opts.Mode == "shell" {
 			title = base + " · Shell"
+		} else if opts.Mode == "desk" {
+			title = "Desk"
 		} else if opts.Persona != "" {
 			title = base + " · " + opts.Persona
 		} else {
@@ -240,6 +243,19 @@ func (m *Manager) buildCommand(opts CreateOptions) (string, []string, error) {
 	bin, _ := m.resolver.Resolve(opts.CustomPath)
 	if bin == "" {
 		return "", nil, errors.New("san binary not found; click Install / Update in the app to download san")
+	}
+
+	if opts.Mode == "desk" {
+		args := []string{"desk"}
+		if opts.ResumeID != "" {
+			args = append(args, "--resume", opts.ResumeID)
+		} else if opts.Continue {
+			args = append(args, "--continue")
+		}
+		if opts.Persona != "" {
+			args = append(args, "--persona", opts.Persona)
+		}
+		return bin, args, nil
 	}
 
 	args := []string{"--tui-mode", "fullscreen"}
@@ -548,8 +564,11 @@ func (m *Manager) Restart(id string, customPath string, defaultYolo bool) (Sessi
 	s.terminate()
 
 	restartMode := s.info.Mode
+	continueDesk := false
 	if restartMode == "san" {
 		restartMode = "continue"
+	} else if restartMode == "desk" {
+		continueDesk = true
 	}
 	binPath, args, err := m.buildCommand(CreateOptions{
 		WorkDir:     s.info.WorkDir,
@@ -560,6 +579,7 @@ func (m *Manager) Restart(id string, customPath string, defaultYolo bool) (Sessi
 		Rows:        s.info.Rows,
 		CustomPath:  customPath,
 		DefaultYolo: defaultYolo,
+		Continue:    continueDesk,
 	})
 	if err != nil {
 		return SessionInfo{}, err

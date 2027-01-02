@@ -286,6 +286,12 @@ export function SettingsDrawer({
               <div className="text-[10px]" style={{ color: theme.textMuted }}>
                 Engine: libghostty-vt (WASM) · {sanStatus?.os}/{sanStatus?.arch}
               </div>
+              <div className="text-[10px]" style={{ color: theme.textMuted }}>
+                Voice:{' '}
+                {sanStatus?.voiceBackend
+                  ? `Ready (${sanStatus.voiceBackend}) · /voice`
+                  : 'Install ffmpeg or sox to enable /voice'}
+              </div>
 
               <button
                 type="button"

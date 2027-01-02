@@ -25,8 +25,25 @@ import type { AppTheme } from '../themes/palettes';
 
 const KITTY_PLACEHOLDER = 0x10eeee;
 
-const SAN_LIGHT_LOGO_PREFIX = 'iVBORw0KGgoAAAANSUhEUgAAAMAAAACoCAYAAAC2e+EwAAAh';
-const SAN_DARK_LOGO_PREFIX = 'iVBORw0KGgoAAAANSUhEUgAAAMAAAACoCAYAAAC2e+EwAAAj';
+const SAN_LOGO_SIGNATURES: Array<{ len: number; prefix: string; variant: 'light' | 'dark' }> = [
+  // v1.27+ Warm Paper rounded-corner gradient logos
+  { len: 18704, prefix: 'iVBORw0KGgoAAAANSUhEUgAAAMAAAACoCAYAAAC2e+EwAAA2kUlEQVR4', variant: 'light' },
+  { len: 19248, prefix: 'iVBORw0KGgoAAAANSUhEUgAAAMAAAACoCAYAAAC2e+EwAAA4KklEQVR4', variant: 'dark' },
+  // Legacy v1.26 flat logos
+  { len: 11568, prefix: 'iVBORw0KGgoAAAANSUhEUgAAAMAAAACoCAYAAAC2e+EwAAAh', variant: 'light' },
+  { len: 12028, prefix: 'iVBORw0KGgoAAAANSUhEUgAAAMAAAACoCAYAAAC2e+EwAAAj', variant: 'dark' },
+];
+
+function detectSanLogo(b64: string): 'light' | 'dark' | undefined {
+  for (const sig of SAN_LOGO_SIGNATURES) {
+    if (b64.length === sig.len && b64.startsWith(sig.prefix)) {
+      return sig.variant;
+    }
+  }
+  return undefined;
+}
+
+let sanLogoSvgSeq = 0;
 
 let ghosttyInitPromise: Promise<void> | null = null;
 function ensureGhosttyReady(): Promise<void> {
@@ -53,16 +70,57 @@ function createSanLogoSVG(dark: boolean): SVGSVGElement {
   svg.style.display = 'block';
   svg.style.shapeRendering = 'geometricPrecision';
 
-  const colors = dark ? ['#80A8F1', '#B49BF2', '#E68484'] : ['#305C9F', '#6D54B8', '#B84A52'];
+  const seq = ++sanLogoSvgSeq;
+  const defs = document.createElementNS(ns, 'defs');
+  const gradients = [
+    {
+      id: `san-kt-g1-${seq}`,
+      x1: '80', y1: '387', x2: '265', y2: '82',
+      c0: dark ? '#3B7BF6' : '#274E8A',
+      c1: dark ? '#80B8FF' : '#3E73C4',
+    },
+    {
+      id: `san-kt-g2-${seq}`,
+      x1: '200', y1: '387', x2: '350', y2: '190',
+      c0: dark ? '#7C56E8' : '#5B43A3',
+      c1: dark ? '#C29BFF' : '#8468D4',
+    },
+    {
+      id: `san-kt-g3-${seq}`,
+      x1: '330', y1: '387', x2: '415', y2: '295',
+      c0: dark ? '#E04F6D' : '#A33B44',
+      c1: dark ? '#FF8C94' : '#D45E67',
+    },
+  ];
+  for (const g of gradients) {
+    const lg = document.createElementNS(ns, 'linearGradient');
+    lg.setAttribute('id', g.id);
+    lg.setAttribute('x1', g.x1);
+    lg.setAttribute('y1', g.y1);
+    lg.setAttribute('x2', g.x2);
+    lg.setAttribute('y2', g.y2);
+    lg.setAttribute('gradientUnits', 'userSpaceOnUse');
+    const s0 = document.createElementNS(ns, 'stop');
+    s0.setAttribute('offset', '0%');
+    s0.setAttribute('stop-color', g.c0);
+    const s1 = document.createElementNS(ns, 'stop');
+    s1.setAttribute('offset', '100%');
+    s1.setAttribute('stop-color', g.c1);
+    lg.appendChild(s0);
+    lg.appendChild(s1);
+    defs.appendChild(lg);
+  }
+  svg.appendChild(defs);
+
   const paths = [
-    'M 256.00 82.00 L 303.52 164.31 L 175.04 386.84 L 80.00 386.84 Z',
-    'M 320.24 193.27 L 367.76 275.57 L 303.52 386.84 L 208.48 386.84 Z',
-    'M 384.48 304.53 L 432.00 386.84 L 336.96 386.84 Z',
+    'M 87.36 374.09 Q 80.00 386.84 94.72 386.84 L 168.72 386.84 Q 173.63 386.84 176.09 382.59 L 300.36 167.34 Q 302.82 163.09 300.36 158.84 L 263.36 94.75 Q 256.00 82.00 248.64 94.75 Z',
+    'M 212.67 374.09 Q 205.31 386.84 220.03 386.84 L 294.04 386.84 Q 298.94 386.84 301.40 382.59 L 363.02 275.86 Q 365.47 271.61 363.02 267.36 L 326.02 203.27 Q 318.66 190.52 311.29 203.27 Z',
+    'M 337.99 374.09 Q 330.62 386.84 345.35 386.84 L 417.28 386.84 Q 432.00 386.84 424.64 374.09 L 388.67 311.80 Q 381.31 299.05 373.95 311.80 Z',
   ];
   paths.forEach((d, i) => {
     const p = document.createElementNS(ns, 'path');
     p.setAttribute('d', d);
-    p.setAttribute('fill', colors[i]);
+    p.setAttribute('fill', `url(#${gradients[i].id})`);
     svg.appendChild(p);
   });
   return svg;
@@ -1180,12 +1238,7 @@ export function GhosttyPane({
             } else if (msg.type === 'attention') {
               onAttentionRef.current?.(session.id, msg.message);
             } else if (msg.type === 'kitty_image' && msg.id && msg.data) {
-              const sanLogo =
-                msg.data.length === 11568 && msg.data.startsWith(SAN_LIGHT_LOGO_PREFIX)
-                  ? 'light'
-                  : msg.data.length === 12028 && msg.data.startsWith(SAN_DARK_LOGO_PREFIX)
-                    ? 'dark'
-                    : undefined;
+              const sanLogo = detectSanLogo(msg.data);
               const prevEntry = kittyImagesRef.current.get(msg.id);
               if (prevEntry) {
                 revokeKittyImageUrls(prevEntry);
@@ -1637,6 +1690,7 @@ export function GhosttyPane({
                 // App-level shortcuts bubble to window handler in App.tsx
                 if (
                   ['t', 'w', 'b', ',', '=', '+', '-', '0'].includes(lower) ||
+                  (ev.shiftKey && lower === 'd') ||
                   (lower >= '1' && lower <= '9')
                 ) {
                   return;

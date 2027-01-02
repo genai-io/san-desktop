@@ -21,13 +21,14 @@ import (
 )
 
 type Status struct {
-	Found     bool   `json:"found"`
-	Path      string `json:"path"`
-	Source    string `json:"source"`
-	Version   string `json:"version"`
-	BuildInfo string `json:"buildInfo"`
-	OS        string `json:"os"`
-	Arch      string `json:"arch"`
+	Found        bool   `json:"found"`
+	Path         string `json:"path"`
+	Source       string `json:"source"`
+	Version      string `json:"version"`
+	BuildInfo    string `json:"buildInfo"`
+	OS           string `json:"os"`
+	Arch         string `json:"arch"`
+	VoiceBackend string `json:"voiceBackend,omitempty"`
 }
 
 type UpdateResult struct {
@@ -183,8 +184,9 @@ func (r *Resolver) Resolve(customPath string) (path string, source string) {
 
 func (r *Resolver) Status(ctx context.Context, customPath string) Status {
 	st := Status{
-		OS:   runtime.GOOS,
-		Arch: runtime.GOARCH,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		VoiceBackend: DetectVoiceBackend(),
 	}
 	p, src := r.Resolve(customPath)
 	st.Path = p
@@ -419,6 +421,84 @@ func ListPersonas(cwd string) []Persona {
 	return out
 }
 
+func DetectVoiceBackend() string {
+	var candidates []struct {
+		bin  string
+		name string
+	}
+	switch runtime.GOOS {
+	case "windows":
+		candidates = []struct{ bin, name string }{
+			{"ffmpeg.exe", "ffmpeg"},
+		}
+	case "linux":
+		candidates = []struct{ bin, name string }{
+			{"rec", "sox"},
+			{"arecord", "arecord"},
+			{"ffmpeg", "ffmpeg"},
+		}
+	default:
+		candidates = []struct{ bin, name string }{
+			{"rec", "sox"},
+			{"ffmpeg", "ffmpeg"},
+		}
+	}
+	for _, c := range candidates {
+		if lookPathInEnrichedEnv(c.bin) != "" {
+			return c.name
+		}
+	}
+	return ""
+}
+
+func lookPathInEnrichedEnv(bin string) string {
+	if p, err := exec.LookPath(bin); err == nil && isExecutable(p) {
+		return p
+	}
+	for _, dir := range filepath.SplitList(enrichedPathValue(os.Getenv("PATH"))) {
+		if dir == "" {
+			continue
+		}
+		candidate := filepath.Join(dir, bin)
+		if isExecutable(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func enrichedPathValue(curPath string) string {
+	if runtime.GOOS == "windows" {
+		return curPath
+	}
+	home, _ := os.UserHomeDir()
+	extra := []string{
+		filepath.Join(home, ".local", "bin"),
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+		filepath.Join(home, "go", "bin"),
+	}
+	parts := strings.Split(curPath, string(os.PathListSeparator))
+	exists := map[string]bool{}
+	for _, p := range parts {
+		if p != "" {
+			exists[p] = true
+		}
+	}
+	var merged []string
+	for _, e := range extra {
+		if e != "" && !exists[e] {
+			merged = append(merged, e)
+			exists[e] = true
+		}
+	}
+	if curPath != "" {
+		merged = append(merged, curPath)
+	}
+	return strings.Join(merged, string(os.PathListSeparator))
+}
+
 func EnrichedEnv() []string {
 	envMap := map[string]string{}
 	for _, kv := range os.Environ() {
@@ -434,33 +514,7 @@ func EnrichedEnv() []string {
 	}
 
 	if runtime.GOOS != "windows" {
-		home, _ := os.UserHomeDir()
-		extra := []string{
-			filepath.Join(home, ".local", "bin"),
-			"/opt/homebrew/bin",
-			"/opt/homebrew/sbin",
-			"/usr/local/bin",
-			filepath.Join(home, "go", "bin"),
-		}
-		curPath := envMap["PATH"]
-		parts := strings.Split(curPath, string(os.PathListSeparator))
-		exists := map[string]bool{}
-		for _, p := range parts {
-			if p != "" {
-				exists[p] = true
-			}
-		}
-		var merged []string
-		for _, e := range extra {
-			if e != "" && !exists[e] {
-				merged = append(merged, e)
-				exists[e] = true
-			}
-		}
-		if curPath != "" {
-			merged = append(merged, curPath)
-		}
-		envMap["PATH"] = strings.Join(merged, string(os.PathListSeparator))
+		envMap["PATH"] = enrichedPathValue(envMap["PATH"])
 	}
 
 	out := make([]string, 0, len(envMap))

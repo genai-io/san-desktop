@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -44,6 +45,12 @@ type AppUpdateInfo struct {
 	ReleaseURL      string `json:"releaseURL"`
 }
 
+type inspectorProcess struct {
+	cmd  *exec.Cmd
+	url  string
+	done chan struct{}
+}
+
 type Server struct {
 	token         string
 	addr          string
@@ -60,6 +67,8 @@ type Server struct {
 	updateMu      sync.Mutex
 	updateCache   AppUpdateInfo
 	updateAt      time.Time
+	inspectorMu   sync.Mutex
+	inspectors    map[string]*inspectorProcess
 	upgrader      websocket.Upgrader
 }
 
@@ -83,6 +92,7 @@ func New(store *config.Store, resolver *runtime.Resolver, ptyManager *pty.Manage
 		pickDir:    pickDir,
 		pickImage:  pickImage,
 		openURL:    openURL,
+		inspectors: make(map[string]*inspectorProcess),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  16 * 1024,
 			WriteBufferSize: 16 * 1024,
@@ -110,6 +120,7 @@ func (s *Server) Start() (BootstrapInfo, error) {
 	mux.HandleFunc("/api/personas", s.withAuth(s.handlePersonas))
 	mux.HandleFunc("/api/san/update", s.withAuth(s.handleSanUpdate))
 	mux.HandleFunc("/api/san/sessions", s.withAuth(s.handleSanSessions))
+	mux.HandleFunc("/api/san/inspector", s.withAuth(s.handleSanInspector))
 	mux.HandleFunc("/api/dialog/directory", s.withAuth(s.handlePickDirectory))
 	mux.HandleFunc("/api/dialog/image", s.withAuth(s.handlePickImage))
 	mux.HandleFunc("/api/open-url", s.withAuth(s.handleOpenURL))
@@ -142,11 +153,27 @@ func (s *Server) Bootstrap() BootstrapInfo {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.stopAllInspectors()
 	s.ptyManager.CloseAll()
 	if s.httpServer != nil {
 		return s.httpServer.Shutdown(ctx)
 	}
 	return nil
+}
+
+func (s *Server) stopAllInspectors() {
+	s.inspectorMu.Lock()
+	procs := make([]*inspectorProcess, 0, len(s.inspectors))
+	for k, p := range s.inspectors {
+		procs = append(procs, p)
+		delete(s.inspectors, k)
+	}
+	s.inspectorMu.Unlock()
+	for _, p := range procs {
+		if p.cmd != nil && p.cmd.Process != nil {
+			_ = p.cmd.Process.Kill()
+		}
+	}
 }
 
 func (s *Server) withCORS(next http.Handler) http.Handler {
@@ -324,6 +351,117 @@ func (s *Server) handleSanSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sessions": runtime.RecentSanSessions(cwd, 10),
 	})
+}
+
+func (s *Server) handleSanInspector(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		WorkDir string `json:"workDir"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	workDir := strings.TrimSpace(body.WorkDir)
+	if workDir == "" {
+		workDir, _ = os.UserHomeDir()
+	}
+	workDir = filepath.Clean(workDir)
+	if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "workspace directory not found"})
+		return
+	}
+
+	rawURL, err := s.ensureInspector(r.Context(), workDir)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.openURL != nil {
+		_ = s.openURL(rawURL)
+	} else {
+		_ = openInSystemBrowser(rawURL)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"url": rawURL})
+}
+
+func (s *Server) ensureInspector(ctx context.Context, workDir string) (string, error) {
+	s.inspectorMu.Lock()
+	if proc, ok := s.inspectors[workDir]; ok {
+		select {
+		case <-proc.done:
+			delete(s.inspectors, workDir)
+		default:
+			u := proc.url
+			s.inspectorMu.Unlock()
+			return u, nil
+		}
+	}
+	s.inspectorMu.Unlock()
+
+	cfg := s.store.Get()
+	bin, _ := s.resolver.Resolve(cfg.SanBinaryPath)
+	if bin == "" {
+		return "", errors.New("san binary not found")
+	}
+
+	cmd := exec.Command(bin, "inspector", "--no-open")
+	cmd.Dir = workDir
+	cmd.Env = runtime.EnrichedEnv()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+
+	done := make(chan struct{})
+	urlCh := make(chan string, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if idx := strings.Index(line, "http://127.0.0.1:"); idx >= 0 {
+				fields := strings.Fields(line[idx:])
+				if len(fields) > 0 {
+					select {
+					case urlCh <- strings.TrimSpace(fields[0]):
+					default:
+					}
+					break
+				}
+			}
+		}
+		for scanner.Scan() {
+			// Drain remaining stdout so the child never blocks on pipe writes.
+		}
+	}()
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case u := <-urlCh:
+		s.inspectorMu.Lock()
+		if old, ok := s.inspectors[workDir]; ok && old.cmd != nil && old.cmd.Process != nil {
+			_ = old.cmd.Process.Kill()
+		}
+		s.inspectors[workDir] = &inspectorProcess{cmd: cmd, url: u, done: done}
+		s.inspectorMu.Unlock()
+		return u, nil
+	case <-done:
+		return "", errors.New("san inspector exited before listening (upgrade san to v1.27+)")
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		return "", ctx.Err()
+	case <-timer.C:
+		_ = cmd.Process.Kill()
+		return "", errors.New("timed out waiting for san inspector to start")
+	}
 }
 
 func (s *Server) handlePickDirectory(w http.ResponseWriter, r *http.Request) {
@@ -747,7 +885,7 @@ func isNewerVersion(latest, current string) bool {
 	if !lOK || !cOK {
 		return false
 	}
-	for i := 0; i < 3; i++ {
+	for i := 0; i < len(lParts); i++ {
 		if lParts[i] != cParts[i] {
 			return lParts[i] > cParts[i]
 		}
@@ -755,20 +893,20 @@ func isNewerVersion(latest, current string) bool {
 	return false
 }
 
-func parseSemver(raw string) ([3]int, bool) {
+func parseSemver(raw string) ([4]int, bool) {
 	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
 	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
 		s = s[:idx]
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) < 2 {
-		return [3]int{}, false
+		return [4]int{}, false
 	}
-	var out [3]int
-	for i := 0; i < len(parts) && i < 3; i++ {
+	var out [4]int
+	for i := 0; i < len(parts) && i < len(out); i++ {
 		n, err := strconv.Atoi(parts[i])
 		if err != nil || n < 0 {
-			return [3]int{}, false
+			return [4]int{}, false
 		}
 		out[i] = n
 	}
