@@ -1,12 +1,12 @@
 {
-  "version": "1.26.0",
+  "version": "1.27.1.1",
   "description": "A quiet, native home for SAN.",
   "homepage": "https://github.com/genai-io/san-desktop",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/genai-io/san-desktop/releases/download/v1.26.0/San-windows-amd64.exe#/San.exe",
-      "hash": "7a417b8f8785494ab952e54ce4e878e4363e220372d995042b03a9e01da9cb71"
+      "url": "https://github.com/genai-io/san-desktop/releases/download/v1.27.1.1/San-windows-amd64.exe#/San.exe",
+      "hash": "cf342718a9305a30122f15498005d77ea56617f4d96a7c585ee39eab185cbb10"
     }
   },
   "shortcuts": [
